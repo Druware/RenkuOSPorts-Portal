@@ -277,11 +277,16 @@ public sealed class PriorityComputer(IServiceScopeFactory scopes, BlobContainerC
         }
     }
 
-    /// <summary>Replaces the platform's priority and dependency rows with <paramref name="computed"/> in one transaction.</summary>
+    /// <summary>
+    /// Brings the platform's priority and dependency rows to <paramref name="computed"/> in one transaction, writing only the rows that
+    /// changed: deleting and re-adding all ~137k edges per platform each time timed out on the shared Basic tier database.
+    /// </summary>
     private static async Task SaveAsync(AppDbContext db, string platform, List<PortPriorityResult> computed, Dictionary<string, int> recipeIds, CancellationToken ct)
     {
         var now = DateTime.UtcNow;
-        // A retry of the execution strategy runs the whole replace again from a clean change tracker.
+        var timeout = db.Database.GetCommandTimeout();
+        db.Database.SetCommandTimeout(TimeSpan.FromMinutes(5)); // Basic tier: the first save after many changes can still be large
+        // A retry of the execution strategy runs the whole save again from a clean change tracker.
         await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
         {
             db.ChangeTracker.Clear();
@@ -297,11 +302,14 @@ public sealed class PriorityComputer(IServiceScopeFactory scopes, BlobContainerC
                 row.ComputedAt = now;
             }
             db.PortPriorities.RemoveRange(rows.Values);
-            await db.PortDependencies.Where(d => d.Platform == platform).ExecuteDeleteAsync(ct);
-            db.PortDependencies.AddRange(computed.SelectMany(c => c.Needs.Select(n => new PortDependency { Platform = platform, PortName = c.PortName, DependsOn = n })));
+            var edges = computed.SelectMany(c => c.Needs.Select(n => (c.PortName, DependsOn: n))).ToHashSet();
+            foreach (var d in await db.PortDependencies.Where(d => d.Platform == platform).ToListAsync(ct))
+                if (!edges.Remove((d.PortName, d.DependsOn))) db.PortDependencies.Remove(d);
+            db.PortDependencies.AddRange(edges.Select(e => new PortDependency { Platform = platform, PortName = e.PortName, DependsOn = e.DependsOn }));
             await db.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
         });
+        db.Database.SetCommandTimeout(timeout); // no finally needed: a failed save ends the computation and disposes its scope
         db.ChangeTracker.Clear();
     }
 }
