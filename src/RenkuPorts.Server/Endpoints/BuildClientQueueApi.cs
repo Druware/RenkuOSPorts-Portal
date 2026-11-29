@@ -22,9 +22,21 @@ public static partial class BuildClientApi
          WHERE r.Id = Jobs.RecipeId AND pp.Platform = Jobs.Platform) DESC, Jobs.QueuedAt, Jobs.Id
         """;
 
-    /// <summary>The 1-based claim position of every Queued job within its platform.</summary>
+    /// <summary>
+    /// A SQL condition over the Jobs table: the job's port is ready on its platform, i.e. every port it needs (<c>PortDependencies</c>)
+    /// has a published package there (job Succeeded or imported), as queue top N requires. The claim and <see cref="QueueSlotsSql"/> both use it.
+    /// </summary>
+    public const string ClaimReady = """
+        NOT EXISTS (SELECT 1 FROM PortDependencies d JOIN Recipes r ON r.PortName = d.PortName
+                    WHERE r.Id = Jobs.RecipeId AND d.Platform = Jobs.Platform
+                      AND NOT EXISTS (SELECT 1 FROM Packages k LEFT JOIN Jobs kj ON kj.Id = k.JobId
+                                      WHERE k.Platform = d.Platform AND k.PortName = d.DependsOn
+                                        AND (kj.Status = 'Succeeded' OR k.ImportId IS NOT NULL)))
+        """;
+
+    /// <summary>The 1-based claim position of every claimable (Queued and ready) job within its platform; unready jobs have none.</summary>
     private const string QueueSlotsSql =
-        "SELECT Id AS JobId, ROW_NUMBER() OVER (PARTITION BY Platform ORDER BY " + ClaimOrder + ") AS Position FROM Jobs WHERE Status = 'Queued'";
+        "SELECT Id AS JobId, ROW_NUMBER() OVER (PARTITION BY Platform ORDER BY " + ClaimOrder + ") AS Position FROM Jobs WHERE Status = 'Queued' AND " + ClaimReady;
 
     private sealed class QueueSlot
     {

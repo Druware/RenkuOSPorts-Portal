@@ -144,6 +144,29 @@ public partial class ApiTests
     }
 
     [Fact]
+    public async Task Claim_skips_jobs_whose_dependencies_are_not_published()
+    {
+        var admin = await app.SignedInAsync();
+        var (_, client) = await app.BuildClientAsync(admin);
+        var foo = await QueueAsync(admin, "foo"); // needs zlib, not published yet
+        await SetPriorityAsync("foo", 9);
+        await app.WithDbAsync(async db =>
+        {
+            db.PortDependencies.Add(new PortDependency { Platform = "arm64", PortName = "foo", DependsOn = "zlib" });
+            await db.SaveChangesAsync();
+        });
+
+        Assert.Equal(HttpStatusCode.NoContent, (await client.PostAsync("/api/client/jobs/next", null)).StatusCode);
+        Assert.Null(Assert.Single((await ClientJobsAsync(client, "?status=Queued")).Items).QueuePosition);
+
+        // zlib published: foo is claimable and has a queue position.
+        await QueueAsync(admin, "zlib");
+        await BuildTwiceAsync(admin, client, (Hpkg("zlib"), [3]));
+        Assert.Equal(1, Assert.Single((await ClientJobsAsync(client, "?status=Queued")).Items).QueuePosition);
+        Assert.Equal(foo.Id, (await ClaimAsync(client)).JobId);
+    }
+
+    [Fact]
     public async Task Queue_top_n_queues_the_highest_outstanding_ports_not_yet_built_or_queued()
     {
         var admin = await app.SignedInAsync();

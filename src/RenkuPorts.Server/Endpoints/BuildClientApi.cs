@@ -91,6 +91,7 @@ public static partial class BuildClientApi
             // client that completed a counting build of the job may not claim its next build until that build's ExclusiveUntil
             // (completion + its duration, written with the completion); other clients may at once. The window rows are written
             // before the job becomes Queued again (by the verifier), so the claim never sees a slot without its window.
+            // ClaimReady: only jobs whose port's dependencies are all published (as queue top N), so a build never lacks one.
             // ClaimOrder: highest build priority of the job's port first, then oldest (the queue position uses it too).
             var lease = now.AddHours(cfg.GetValue("Jobs:LeaseHours", 72.0));
             var claimed = await db.Database.SqlQuery<long>(FormattableStringFactory.Create($$"""
@@ -102,6 +103,7 @@ public static partial class BuildClientApi
                     WHERE Status = 'Queued' AND Platform = {0}
                       AND NOT EXISTS (SELECT 1 FROM JobBuilds b WHERE b.JobId = Jobs.Id AND b.Status = 'Completed'
                                       AND b.ClientId = {1} AND b.ExclusiveUntil > {2})
+                      AND {{ClaimReady}}
                     ORDER BY {{ClaimOrder}})
                 UPDATE next SET Status = 'InProgress', ClaimedByClientId = {1}, ClaimedAt = {2},
                     LeaseExpiresAt = {3}, Attempts = Attempts + 1
