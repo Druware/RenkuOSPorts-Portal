@@ -250,4 +250,33 @@ public partial class ApiTests
         try { Assert.False(await computer.ComputeAsync(default)); }
         finally { await lease.ReleaseAsync(); }
     }
+
+    [Fact]
+    public async Task Recompute_after_a_recipe_change_writes_only_the_changed_dependency_edges()
+    {
+        string Recipe(string dir, string file) => Path.Combine(app.PortsTree, dir, file);
+        async Task<List<(string, string, string)>> Edges()
+        {
+            List<(string, string, string)> edges = [];
+            await app.WithDbAsync(async db => edges = (await db.PortDependencies.ToListAsync()).Select(d => (d.Platform, d.PortName, d.DependsOn)).Order().ToList());
+            return edges;
+        }
+        var computer = app.Services.GetRequiredService<PriorityComputer>();
+        File.WriteAllText(Recipe("sys-libs/zlib", "zlib-1.3.2.recipe"), "ARCHITECTURES=\"all\"\nPROVIDES_devel=\"devel:libz$secondaryArchSuffix\"\n");
+        try
+        {
+            // First: foo and openexr30 build-require zlib on arm64.
+            File.WriteAllText(Recipe("dev-libs/foo", "foo-1.10.recipe"), "ARCHITECTURES=\"all\"\nif [ \"$targetArchitecture\" = arm64 ]; then BUILD_REQUIRES=\"devel:libz\"; fi\n");
+            File.WriteAllText(Recipe("media-libs/openexr", "openexr30-3.0.5.recipe"), "ARCHITECTURES=\"all\"\nif [ \"$targetArchitecture\" = arm64 ]; then BUILD_REQUIRES=\"devel:libz\"; fi\n");
+            Assert.True(await computer.ComputeAsync(default));
+            Assert.Equal([("arm64", "foo", "zlib"), ("arm64", "openexr30", "zlib")], await Edges());
+
+            // Then: foo drops zlib and provides devel:libfoo, which openexr30 now also needs; openexr30 -> zlib is unchanged.
+            File.WriteAllText(Recipe("dev-libs/foo", "foo-1.10.recipe"), "ARCHITECTURES=\"all\"\nPROVIDES_devel=\"devel:libfoo\"\n");
+            File.WriteAllText(Recipe("media-libs/openexr", "openexr30-3.0.5.recipe"), "ARCHITECTURES=\"all\"\nif [ \"$targetArchitecture\" = arm64 ]; then BUILD_REQUIRES=\"devel:libz\n devel:libfoo\"; fi\n");
+            Assert.True(await computer.ComputeAsync(default));
+            Assert.Equal([("arm64", "openexr30", "foo"), ("arm64", "openexr30", "zlib")], await Edges());
+        }
+        finally { File.WriteAllText(Recipe("media-libs/openexr", "openexr30-3.0.5.recipe"), "SUMMARY=\"test\"\n"); }
+    }
 }
