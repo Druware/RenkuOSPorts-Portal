@@ -26,9 +26,13 @@
 #include <File.h>
 #include <Json.h>
 #include <OS.h>
+#include <StringList.h>
 
 //! How long a stopped build gets after SIGINT (HaikuPorter cleans up its chroot on it) before SIGKILL.
 static const bigtime_t kKillGrace = 60 * 1000000LL;
+//! pkgman loops forever printing its prompt when stdin is at EOF: its runs are killed after this time or output.
+static const bigtime_t kPkgmanTimeout = 120 * 1000000LL;
+static const size_t kPkgmanOutputLimit = 1024 * 1024;
 
 
 /** The multipart/form-data upload body: sha256 and buildDate fields, then the file, streamed from disk. */
@@ -269,6 +273,12 @@ Worker::_ProcessJob(const BMessage& job)
 			BString head;
 			_Run({"git", "-C", tree, "rev-parse", "HEAD"}, {}, &head);
 			_Log("ports tree %s at commit %s", tree.String(), head.Trim().String());
+			// shortcut: the tree is a depth-1 clone, so this is the tip commit's time, not the recipe's last
+			// change; every port rebuilt after an unrelated commit gets a new epoch. Use the recipe's log if that matters.
+			BString commitTime;
+			if (_Run({"git", "-C", tree, "log", "-1", "--format=%ct"}, {}, &commitTime) == 0
+				&& !commitTime.Trim().IsEmpty())
+				env.push_back(BString("SOURCE_DATE_EPOCH=") << commitTime);
 		} else if (setupError.IsEmpty())
 			_Log("ports tree %s is not a git checkout; building it as it is", tree.String());
 		if (setupError.IsEmpty() && access((BString(tree) << "/" << recipe).String(), R_OK) != 0)
@@ -300,7 +310,11 @@ Worker::_ProcessJob(const BMessage& job)
 			else
 				setupError.SetToFormat("cannot write the HaikuPorter config %s", config.String());
 		}
+		if (setupError.IsEmpty())
+			_UsePackageRepository(platform);
 		before = list_hpkgs(packages);
+		// Fixed hash seed so Python builds are reproducible (frozenset order in .pyc files).
+		env.push_back("PYTHONHASHSEED=0");
 		argv = {fSettings.haikuporter, BString("--config=") << config, "-y",
 			"--no-source-packages", "--get-dependencies", BString("-j") << fSettings.jobs, name};
 	}
@@ -433,13 +447,90 @@ Worker::_Fail(int64 jobId, const BString& summary, const BString& logPath)
 
 
 /**
+ * Makes the server's package repository for @p platform a pkgman repository and refreshes it, so
+ * --get-dependencies finds the packages published so far. Failures are warnings: the build reports missing deps.
+ */
+void
+Worker::_UsePackageRepository(const BString& platform)
+{
+	BString url(fSettings.server);
+	url.Trim();
+	while (url.EndsWith("/"))
+		url.Truncate(url.Length() - 1);
+	url << "/repo/" << platform;
+
+	// list-repos prints " [User] <name>" or "        <name>", then "\t\tbase-url:  <url>" and more tab-indented lines.
+	BString listing, name, ourName;
+	BStringList lines, names;
+	if (_Run({"pkgman", "list-repos"}, {}, &listing, true, kPkgmanTimeout, kPkgmanOutputLimit) != 0) {
+		_Log("warning: pkgman list-repos failed; package repository %s not checked", url.String());
+		return;
+	}
+	listing.Split("\n", true, lines);
+	for (int32 i = 0; i < lines.CountStrings() && ourName.IsEmpty(); i++) {
+		BString line = lines.StringAt(i);
+		if (line.StartsWith("\t\tbase-url:")) {
+			BString base = line.Remove(0, strlen("\t\tbase-url:")).Trim();
+			while (base.EndsWith("/"))
+				base.Truncate(base.Length() - 1);
+			if (base == url)
+				ourName = name;
+		} else if (!line.StartsWith("\t")) {
+			name = line.Trim();
+			if (name.StartsWith("[User]"))
+				name.Remove(0, strlen("[User]")).Trim();
+			names.Add(name);
+		}
+	}
+
+	if (ourName.IsEmpty()) {
+		// add-repo asks to overwrite (and spins on EOF) when a config named like repo.info's name exists.
+		BString repoName, error;
+		HttpResponse reply;
+		if (fApi.Call("GET", BString("repo/") << platform << "/repo.info", reply, error) != B_OK) {
+			_Log("warning: cannot read %s/repo.info (%s); package repository not added", url.String(),
+				error.String());
+			return;
+		}
+		BStringList info;
+		reply.body.Split("\n", true, info);
+		for (int32 i = 0; i < info.CountStrings() && repoName.IsEmpty(); i++) {
+			BString line = info.StringAt(i);
+			if (line.StartsWith("name "))
+				repoName = line.Remove(0, strlen("name ")).Trim();
+		}
+		if (repoName.IsEmpty()) {
+			_Log("warning: %s/repo.info names no repository; package repository not added", url.String());
+			return;
+		}
+		if (names.HasString(repoName)) {
+			_Log("warning: a package repository named %s is configured with another URL; not adding %s",
+				repoName.String(), url.String());
+			return;
+		}
+		if (_Run({"pkgman", "add-repo", url}, {}, nullptr, true, kPkgmanTimeout, kPkgmanOutputLimit) != 0) {
+			_Log("warning: pkgman add-repo %s failed", url.String());
+			return;
+		}
+		_Log("added package repository %s (%s)", repoName.String(), url.String());
+	} else {
+		_Log("package repository %s already configured (%s)", ourName.String(), url.String());
+		// Only ours: a failing refresh of another repository (the gone HaikuPorts arm64 one) would stop pkgman first.
+		if (_Run({"pkgman", "refresh", ourName}, {}, nullptr, true, kPkgmanTimeout, kPkgmanOutputLimit) != 0)
+			_Log("warning: pkgman refresh %s failed; using its cached index", ourName.String());
+	}
+}
+
+
+/**
  * Runs @p argv in its own process group with stdin from /dev/null and stdout+stderr into the build log and the
  * window (or, with @p capture, into that string only). Stop sends the group SIGINT, then SIGKILL after the grace
- * period (unless @p stoppable is false, for clean-up commands). Returns the exit code (128 + signal if killed, 127 if it could not be started).
+ * period (unless @p stoppable is false, for clean-up commands). A non-zero @p timeout or @p outputLimit kills the
+ * group (SIGKILL) once it runs that long or writes that many bytes. Returns the exit code (128 + signal if killed, 127 if it could not be started).
  */
 int
 Worker::_Run(const std::vector<BString>& argv, const std::vector<BString>& env, BString* capture,
-	bool stoppable)
+	bool stoppable, bigtime_t timeout, size_t outputLimit)
 {
 	int fds[2];
 	if (pipe(fds) != 0)
@@ -474,7 +565,9 @@ Worker::_Run(const std::vector<BString>& argv, const std::vector<BString>& env, 
 	fcntl(fds[0], F_SETFL, O_NONBLOCK);
 
 	bool reading = true, exited = false;
-	bigtime_t interruptedAt = 0;
+	bigtime_t interruptedAt = 0, startedAt = system_time();
+	size_t output = 0;
+	bool killed = false;
 	int status = 0;
 	char buffer[65536];
 	while (!exited) {
@@ -482,8 +575,9 @@ Worker::_Run(const std::vector<BString>& argv, const std::vector<BString>& env, 
 			pollfd p = {fds[0], POLLIN, 0};
 			poll(&p, 1, 500);
 			// Drain what is there; EOF only means the output closed (a grandchild may still run, or hold it).
-			ssize_t n;
-			while ((n = read(fds[0], buffer, sizeof(buffer))) > 0) {
+			ssize_t n = 1;	// stays positive when the output limit stops the drain
+			while ((outputLimit == 0 || output <= outputLimit) && (n = read(fds[0], buffer, sizeof(buffer))) > 0) {
+				output += n;
 				if (capture != nullptr)
 					capture->Append(buffer, n);
 				else {
@@ -500,7 +594,12 @@ Worker::_Run(const std::vector<BString>& argv, const std::vector<BString>& env, 
 			_Flush();
 		if (waitpid(pid, &status, WNOHANG) == pid)
 			exited = true;
-		else if (fStop && stoppable) {
+		else if ((timeout > 0 && system_time() - startedAt > timeout) || (outputLimit > 0 && output > outputLimit)) {
+			if (!killed)
+				_Log("killing %s: it ran too long or wrote too much", argv[0].String());
+			killed = true;
+			kill(-pid, SIGKILL);
+		} else if (fStop && stoppable) {
 			if (interruptedAt == 0) {
 				_Log("stopping the build");
 				kill(-pid, SIGINT);

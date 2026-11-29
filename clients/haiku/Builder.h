@@ -110,7 +110,8 @@ private:
 	void _ProcessJob(const BMessage& job);
 	bool _Fail(int64 jobId, const BString& summary, const BString& logPath);
 	int _Run(const std::vector<BString>& argv, const std::vector<BString>& env,
-		BString* capture = nullptr, bool stoppable = true);
+		BString* capture = nullptr, bool stoppable = true, bigtime_t timeout = 0, size_t outputLimit = 0);
+	void _UsePackageRepository(const BString& platform);
 	void _Flush();
 	void _Log(const char* format, ...);
 	void _State(const char* format, ...);
