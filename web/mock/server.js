@@ -32,14 +32,14 @@ const clients = [
 const recipes = ports.map(([n, v], i) => ({ id: i + 1, portName: n, category: ['sys-devel', 'dev-lang', 'haiku-apps', 'app-editors', 'net-misc', 'dev-db', 'media-libs', 'misc'][i], version: v, recipePath: `x/${n}/${n}-${v}.recipe`, recipeUpdatedAt: ago(i * 50) }))
 const job = (id, portName, version, platform, status, extra = {}) => ({
   id, portName, version, platform, status, queuedAt: ago(id), queuedBy: 'admin@renkuos.org', claimedBy: null, claimedAt: null,
-  leaseExpiresAt: null, completedAt: null, attempts: 0, failureSummary: null, hasLog: false, packages: [], ...extra,
+  leaseExpiresAt: null, completedAt: null, attempts: 0, failureSummary: null, hasLog: false, packages: [], priority: 0, pinnedAt: null, ...extra,
 })
 const jobs = [
   job(1, 'gcc', '13.2.0', 'riscv64', 'Failed', { attempts: 2, completedAt: ago(2), hasLog: true, failureSummary: 'configure: error: cannot compute suffix of object files: cannot compile' }),
-  job(2, 'python3.12', '3.12.4', 'arm64', 'InProgress', { claimedBy: 'garage-rpi5', claimedAt: ago(1), leaseExpiresAt: ago(-71), attempts: 1 }),
+  job(2, 'python3.12', '3.12.4', 'arm64', 'InProgress', { priority: 14, claimedBy: 'garage-rpi5', claimedAt: ago(1), leaseExpiresAt: ago(-71), attempts: 1 }),
   job(3, 'vim', '9.1.0', 'x86_64', 'Succeeded', { claimedBy: 'ci-x64', completedAt: ago(5), attempts: 1, hasLog: true, packages: ['vim-9.1.0-1-x86_64.hpkg'] }),
-  job(4, 'curl', '8.9.1', 'x86', 'Queued'),
-  job(5, 'sqlite', '3.46.0', 'arm64', 'Failed', { attempts: 1, completedAt: ago(8), hasLog: true, failureSummary: 'patch does not apply: sqlite-3.46.0.patchset' }),
+  job(4, 'curl', '8.9.1', 'x86', 'Queued', { priority: 3, pinnedAt: ago(1) }),
+  job(5, 'sqlite', '3.46.0', 'arm64', 'Failed', { priority: 6, attempts: 1, completedAt: ago(8), hasLog: true, failureSummary: 'patch does not apply: sqlite-3.46.0.patchset' }),
   job(6, 'qt6_base', '6.7.2', 'arm64', 'Succeeded', { claimedBy: 'garage-rpi5', completedAt: ago(9), attempts: 1, hasLog: true,
     packages: ['qt6_base-6.7.2-1-arm64.hpkg', 'qt6_base_devel-6.7.2-1-arm64.hpkg', 'qt6_base_tools-6.7.2-1-arm64.hpkg', 'qt6_base_debuginfo-6.7.2-1-arm64.hpkg', 'qt6_base_source-6.7.2-1-source.hpkg'] }),
 ]
@@ -268,7 +268,9 @@ http.createServer(async (req, res) => {
   if (/^\/api\/priorities\/[^/]+\/[^/]+\/pin$/.test(p) && (req.method === 'PUT' || req.method === 'DELETE')) return send(res, 204)
   if (p === '/api/jobs' && req.method === 'GET') {
     const st = url.searchParams.get('status'), pl = url.searchParams.get('platform')
-    return send(res, 200, paged(url, jobs.filter((j) => (!st || j.status === st) && (!pl || j.platform === pl)).sort((a, b) => b.id - a.id)))
+    return send(res, 200, paged(url, jobs.filter((j) => (!st || j.status === st) && (!pl || j.platform === pl))
+      // The server's order: pinned first (newest pin), then priority, then newest; ago() ISO strings sort as text.
+      .sort((a, b) => (b.pinnedAt || '').localeCompare(a.pinnedAt || '') || b.priority - a.priority || b.id - a.id)))
   }
   if (p === '/api/jobs' && req.method === 'POST') {
     const { portName, version, platforms } = await readJson(req)

@@ -238,6 +238,30 @@ public partial class ApiTests
         Assert.Equal("zlib", (await ClaimAsync(client)).PortName);
     }
 
+    private record PrioJobView(long Id, int? Priority, DateTime? PinnedAt);
+
+    [Fact]
+    public async Task Admin_job_list_is_pinned_first_then_highest_priority_then_newest()
+    {
+        var admin = await app.SignedInAsync();
+        var zlib = await QueueAsync(admin, "zlib");          // priority 1, pinned
+        var exr = await QueueAsync(admin, "openexr30");      // priority 9
+        var foo = await QueueAsync(admin, "foo");            // priority 5
+        var fooX86 = await QueueAsync(admin, "foo", "x86");  // no row on x86: 0
+        var zlibX86 = await QueueAsync(admin, "zlib", "x86"); // 0, newer
+        await SetPriorityAsync("zlib", 1);
+        await SetPriorityAsync("openexr30", 9);
+        await SetPriorityAsync("foo", 5);
+        Assert.Equal(HttpStatusCode.NoContent, (await admin.PutAsync("/api/priorities/arm64/zlib/pin", null)).StatusCode);
+
+        var items = (await admin.GetFromJsonAsync<PageView<PrioJobView>>("/api/jobs"))!.Items;
+        Assert.Equal([zlib.Id, exr.Id, foo.Id, zlibX86.Id, fooX86.Id], items.Select(j => j.Id));
+        Assert.Equal([1, 9, 5, 0, 0], items.Select(j => j.Priority));
+        Assert.Equal([true, false, false, false, false], items.Select(j => j.PinnedAt is not null));
+        // Paging follows the same order.
+        Assert.Equal([exr.Id], (await admin.GetFromJsonAsync<PageView<PrioJobView>>("/api/jobs?page=2&pageSize=1"))!.Items.Select(j => j.Id));
+    }
+
     [Fact]
     public async Task Computer_evaluates_the_tree_and_stores_priorities_per_platform()
     {
