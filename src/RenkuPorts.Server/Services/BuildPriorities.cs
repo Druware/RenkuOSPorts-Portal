@@ -36,8 +36,11 @@ public static partial class PriorityGraph
     {
         var tokens = (architectures ?? "").ToLowerInvariant().Split((char[])[' ', '\t', '\n'], StringSplitOptions.RemoveEmptyEntries);
         if (tokens.Contains("!" + arch)) return "broken";
-        if (tokens.Contains(arch) || tokens.Contains("all") || tokens.Contains("any")) return "stable";
-        if (tokens.Contains("?" + arch) || tokens.Contains("?all")) return "untested";
+        // An entry naming the arch beats all/any (HaikuPorter): "all ?arm64" is untested on arm64.
+        if (tokens.Contains(arch)) return "stable";
+        if (tokens.Contains("?" + arch)) return "untested";
+        if (tokens.Contains("all") || tokens.Contains("any")) return "stable";
+        if (tokens.Contains("?all")) return "untested";
         return "unsupported";
     }
 
