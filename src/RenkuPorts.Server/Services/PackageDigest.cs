@@ -36,7 +36,8 @@ public record BuildDiff(int AgainstBuild, bool TimestampLike, int FileCount, Lis
 /// <list type="bullet">
 /// <item>the metadata <c>package list -i</c> prints (name, version, provides, requires, ...), minus any attribute whose key mentions a date or time and the packager (it names the building client);</item>
 /// <item>every entry of <c>package list -a</c> (path, type and permissions, size, symlink target, attribute names, types and sizes), its time column dropped, except the package-root <c>.PackageInfo</c> (the same metadata, packager included);</item>
-/// <item>the SHA-256 of every regular file, extracted with <c>package extract</c>.</item>
+/// <item>the SHA-256 of every regular file, extracted with <c>package extract</c>;</item>
+/// <item>except, in a timestamp-based <c>.pyc</c> (PEP 552 flags 0), its source mtime (bytes 8-11): the install time of the <c>.py</c>.</item>
 /// </list>
 /// The digest is the SHA-256 of that canonical text, entries sorted by path (ordinal).
 /// </summary>
@@ -97,9 +98,34 @@ public static partial class PackageDigest
             var path = Path.Combine(extractDir, e.Path);
             if (!File.Exists(path)) return await RawAsync(hpkg, fileName, $"listed file not extracted: {e.Path}", ct);
             await using var f = File.OpenRead(path);
-            hashed.Add(e with { Sha256 = Convert.ToHexStringLower(await SHA256.HashDataAsync(f, ct)) });
+            hashed.Add(e with { Sha256 = await FileSha256Async(e.Path, f, ct) });
         }
         return new(Metadata(info), hashed, false);
+    }
+
+    /// <summary>The SHA-256 of a file's bytes, with <see cref="MaskPycMtime"/> applied.</summary>
+    public static async Task<string> FileSha256Async(string path, Stream f, CancellationToken ct)
+    {
+        using var h = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buf = new byte[1 << 16];
+        var first = true;
+        int n;
+        while ((n = await f.ReadAtLeastAsync(buf, buf.Length, throwOnEndOfStream: false, ct)) > 0)
+        {
+            if (first) MaskPycMtime(path, buf.AsSpan(0, n));
+            first = false;
+            h.AppendData(buf, 0, n);
+        }
+        return Convert.ToHexStringLower(h.GetHashAndReset());
+    }
+
+    /// <summary>
+    /// Zeroes the source mtime (bytes 8-11) in <paramref name="head"/>, the start of a file, when <paramref name="path"/> is a
+    /// timestamp-based <c>.pyc</c> (PEP 552: flags, bytes 4-7, are 0; a hash-based pyc keeps its source hash there).
+    /// </summary>
+    private static void MaskPycMtime(string path, Span<byte> head)
+    {
+        if (path.EndsWith(".pyc", StringComparison.Ordinal) && head.Length >= 16 && BitConverter.ToInt32(head[4..8]) == 0) head[8..12].Clear();
     }
 
     /// <summary>
@@ -231,7 +257,8 @@ public static partial class PackageDigest
 
     /// <summary>
     /// Finds the differing byte runs of two seekable streams and classifies them. Files of different sizes are only reported
-    /// (an inserted byte shifts everything after it, so there is nothing to classify).
+    /// (an inserted byte shifts everything after it, so there is nothing to classify). A <c>.pyc</c>'s source mtime is ignored
+    /// as in the digest (<see cref="MaskPycMtime"/>).
     /// </summary>
     public static async Task<FileDiff> CompareBytesAsync(string pkg, string path, Stream a, Stream b, CancellationToken ct)
     {
@@ -246,6 +273,7 @@ public static partial class PackageDigest
             var n = await a.ReadAtLeastAsync(bufA, bufA.Length, throwOnEndOfStream: false, ct);
             await b.ReadExactlyAsync(bufB.AsMemory(0, n), ct);
             if (n == 0) break;
+            if (offset == 0) { MaskPycMtime(path, bufA.AsSpan(0, n)); MaskPycMtime(path, bufB.AsSpan(0, n)); }
             for (var i = 0; i < n; i++)
             {
                 if (bufA[i] == bufB[i]) continue;
