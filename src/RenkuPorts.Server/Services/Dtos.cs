@@ -14,11 +14,12 @@ public record ClientDto(Guid Id, string Name, string Platform, string Owner, boo
 /// <summary>
 /// A job for admins. <see cref="Packages"/> are the published ones (after approval); <see cref="Builds"/> every claim with what it
 /// uploaded and how it differs from the earlier builds. Approval: <c>Match</c>, <c>Override</c> or <c>EmbedsDates</c>, see <see cref="Data.Job"/>.
+/// <see cref="Priority"/> and <see cref="PinnedAt"/> are the port's build priority on the platform; only the admin job list fills them (null elsewhere).
 /// </summary>
 public record JobDto(long Id, string PortName, string Version, string Platform, JobStatus Status, DateTime QueuedAt, string QueuedBy,
     string? ClaimedBy, DateTime? ClaimedAt, DateTime? LeaseExpiresAt, DateTime? CompletedAt, int Attempts, string? FailureSummary,
     bool HasLog, List<string> Packages, List<JobBuildDto> Builds, long? ApprovedBuildId, string? Approval, string? ApprovedBy,
-    DateTime? ApprovedAt, string? ApprovalReason, bool SelfVerified);
+    DateTime? ApprovedAt, string? ApprovalReason, bool SelfVerified, int? Priority = null, DateTime? PinnedAt = null);
 
 /// <summary>A <see cref="Data.BuildIssue"/> for admins; <see cref="Ports"/> are the ports with a job filed under it, with the latest such job.</summary>
 public record BuildIssueDto(long Id, string Platform, BuildIssueKind Kind, BuildIssueStatus Status, string Title, string Signature, int Count,
@@ -102,7 +103,7 @@ public static class Project
         j.CompletedAt, j.Attempts, j.FailureSummary, j.HasLog, j.Packages.Select(p => p.FileName).ToList(),
         j.Builds.OrderBy(b => b.Number).Select(b => new JobBuildDto(b.Id, b.Number, b.ClientName, b.Status, b.ClaimedAt, b.CompletedAt, b.ExclusiveUntil,
             b.Digest, b.DiffJson, b.Packages.OrderBy(p => p.FileName).Select(p => new BuildPackageDto(p.FileName, p.Size, p.Sha256, p.Extra, p.Digest, p.BlobName != "")).ToList())).ToList(),
-        j.ApprovedBuildId, j.Approval, j.ApprovedBy, j.ApprovedAt, j.ApprovalReason, j.SelfVerified);
+        j.ApprovedBuildId, j.Approval, j.ApprovedBy, j.ApprovedAt, j.ApprovalReason, j.SelfVerified, null, null);
 
     public static readonly Expression<Func<BuildClient, ClientDto>> Client = c => new ClientDto(c.Id, c.Name, c.Platform,
         c.Owner!.DisplayName, c.Enabled, c.CreatedAt, c.LastSeenAt);

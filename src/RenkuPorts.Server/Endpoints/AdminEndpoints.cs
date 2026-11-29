@@ -188,7 +188,16 @@ public static class AdminEndpoints
             var q = db.Jobs.AsQueryable();
             if (status is not null) q = q.Where(j => j.Status == status);
             if (!string.IsNullOrEmpty(platform)) q = q.Where(j => j.Platform == platform);
-            return await Paged<JobDto>.FromAsync(q, o => o.OrderByDescending(j => j.CompletedAt ?? j.QueuedAt).ThenByDescending(j => j.Id), Project.Job, page, pageSize);
+            // Build priority as the claim takes it (BuildClientApi.ClaimOrder): pinned ports first, newest pin first, then highest priority (no row is 0).
+            var result = await Paged<JobDto>.FromAsync(q, o => o
+                .OrderByDescending(j => db.PortPriorities.Where(pp => pp.Platform == j.Platform && pp.PortName == j.Recipe!.PortName).Max(pp => pp.PinnedAt))
+                .ThenByDescending(j => db.PortPriorities.Where(pp => pp.Platform == j.Platform && pp.PortName == j.Recipe!.PortName).Max(pp => (int?)pp.Priority) ?? 0)
+                .ThenByDescending(j => j.CompletedAt ?? j.QueuedAt).ThenByDescending(j => j.Id), Project.Job, page, pageSize);
+            var (platforms, ports) = (result.Items.Select(j => j.Platform).Distinct().ToList(), result.Items.Select(j => j.PortName).Distinct().ToList());
+            var prio = await db.PortPriorities.Where(pp => platforms.Contains(pp.Platform) && ports.Contains(pp.PortName))
+                .ToDictionaryAsync(pp => (pp.Platform, pp.PortName), pp => (pp.Priority, pp.PinnedAt));
+            return result with { Items = result.Items.Select(j => prio.TryGetValue((j.Platform, j.PortName), out var p)
+                ? j with { Priority = p.Priority, PinnedAt = p.PinnedAt } : j with { Priority = 0 }).ToList() };
         });
 
         issues.MapGet("/jobs/{id:long}/log", async (long id, AppDbContext db, BlobContainerClient blobs) =>

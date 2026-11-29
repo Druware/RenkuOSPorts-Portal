@@ -441,6 +441,7 @@ watch(tab, (t) => {
       </select>
       <button type="button" class="btn btn-small" @click="loadJobs">Refresh</button>
     </div>
+    <p class="muted small">Listed highest build priority first: pinned ports, then by priority, then newest.</p>
     <!-- Two-line rows: port, platform, status and actions on line 1 (actions wrap under the port when narrow); the details, indented, on line 2. -->
     <ul class="rows" :class="{ loading: jobsLoading }" :aria-busy="jobsLoading">
       <li v-for="j in jobs.items" :key="j.id">
@@ -457,7 +458,7 @@ watch(tab, (t) => {
         </div>
         <div class="row-details muted small">
           Queued {{ formatDate(j.queuedAt) }} by {{ j.queuedBy }} · Client {{ j.claimedBy || '—' }} ·
-          Completed {{ formatDate(j.completedAt) }} · Attempts {{ j.attempts }}
+          Completed {{ formatDate(j.completedAt) }} · Attempts {{ j.attempts }} · Priority {{ j.priority ?? 0 }}<template v-if="j.pinnedAt"> · Pinned</template>
           <p v-if="j.failureSummary" class="summary">{{ j.failureSummary }}</p>
           <p v-if="j.approval">Approved {{ formatDate(j.approvedAt) }} ({{ j.approval === 'Match' ? 'builds match' : j.approval === 'EmbedsDates' ? 'automatic: the port embeds dates' : `override by ${j.approvedBy}` }})<span v-if="j.approvalReason">: {{ j.approvalReason }}</span></p>
           <ul v-if="j.builds?.length" class="builds">
