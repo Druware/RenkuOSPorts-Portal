@@ -65,12 +65,25 @@ public partial class ApiTests
     }
 
     [Fact]
+    public void Recipe_choice_prefers_stable_over_newer_arch_untested()
+    {
+        var recipes = new[] { R("gcc", "13.3.0", "all !x86_gcc2"), R("gcc", "15.3.0", "all ?arm64") };
+        Assert.Equal("cat/gcc/gcc-13.3.0.recipe", PriorityGraph.Compute(recipes, "arm64", new HashSet<string>()).Single().RecipePath);
+        Assert.Equal("cat/gcc/gcc-15.3.0.recipe", PriorityGraph.Compute(recipes, "x86_64", new HashSet<string>()).Single().RecipePath);
+    }
+
+    [Fact]
     public void Status_and_entities_follow_haikuporter()
     {
         Assert.Equal("broken", PriorityGraph.Status("all !arm64", "arm64"));
         Assert.Equal("stable", PriorityGraph.Status("x86_64 arm64", "arm64"));
         Assert.Equal("untested", PriorityGraph.Status("?all", "arm64"));
         Assert.Equal("unsupported", PriorityGraph.Status("x86_64", "arm64"));
+        Assert.Equal("untested", PriorityGraph.Status("all !x86_gcc2 !riscv64 ?arm64", "arm64"));
+        Assert.Equal("stable", PriorityGraph.Status("all !x86_gcc2 !riscv64 ?arm64", "x86_64"));
+        Assert.Equal("broken", PriorityGraph.Status("all !x86_gcc2 !riscv64 ?arm64", "riscv64"));
+        Assert.Equal("stable", PriorityGraph.Status("all", "arm64"));
+        Assert.Equal("stable", PriorityGraph.Status("arm64 ?all", "arm64"));
         Assert.Equal(["lib:libz", "cmd:python3.10", "foo"], PriorityGraph.Entities("\tlib:libz >= 1 # comment\n\n# only comment\n  cmd:python3.10\n\"Foo\" <2"));
     }
 
