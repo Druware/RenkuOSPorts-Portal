@@ -269,6 +269,12 @@ Worker::_ProcessJob(const BMessage& job)
 			BString head;
 			_Run({"git", "-C", tree, "rev-parse", "HEAD"}, {}, &head);
 			_Log("ports tree %s at commit %s", tree.String(), head.Trim().String());
+			// shortcut: the tree is a depth-1 clone, so this is the tip commit's time, not the recipe's last
+			// change; every port rebuilt after an unrelated commit gets a new epoch. Use the recipe's log if that matters.
+			BString commitTime;
+			if (_Run({"git", "-C", tree, "log", "-1", "--format=%ct"}, {}, &commitTime) == 0
+				&& !commitTime.Trim().IsEmpty())
+				env.push_back(BString("SOURCE_DATE_EPOCH=") << commitTime);
 		} else if (setupError.IsEmpty())
 			_Log("ports tree %s is not a git checkout; building it as it is", tree.String());
 		if (setupError.IsEmpty() && access((BString(tree) << "/" << recipe).String(), R_OK) != 0)
@@ -301,6 +307,8 @@ Worker::_ProcessJob(const BMessage& job)
 				setupError.SetToFormat("cannot write the HaikuPorter config %s", config.String());
 		}
 		before = list_hpkgs(packages);
+		// Fixed hash seed so Python builds are reproducible (frozenset order in .pyc files).
+		env.push_back("PYTHONHASHSEED=0");
 		argv = {fSettings.haikuporter, BString("--config=") << config, "-y",
 			"--no-source-packages", "--get-dependencies", BString("-j") << fSettings.jobs, name};
 	}
