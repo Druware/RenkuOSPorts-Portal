@@ -50,6 +50,41 @@ public class PackageDigestTests
     [Fact]
     public async Task Identical_bytes_have_no_runs() => Assert.Empty((await Diff("same", "same")).Runs);
 
+    /// <summary>A 24-byte pyc: magic, <paramref name="flags"/>, source mtime <paramref name="mtime"/>, size, then 8 code bytes with <paramref name="at20"/> at offset 20.</summary>
+    private static byte[] Pyc(int flags, int mtime, byte at20 = 0) =>
+        [0x2b, 0x0e, 0x0d, 0x0a, .. BitConverter.GetBytes(flags), .. BitConverter.GetBytes(mtime), 0x10, 0, 0, 0, 0xe3, 0, 0, 0, at20, 0, 0, 0];
+
+    private static async Task<(bool SameSha, FileDiff Diff)> ComparePyc(byte[] a, byte[] b, string path = "lib/python3.14/m.cpython-314.pyc") =>
+        (await PackageDigest.FileSha256Async(path, new MemoryStream(a), default) == await PackageDigest.FileSha256Async(path, new MemoryStream(b), default),
+         await PackageDigest.CompareBytesAsync("p.hpkg", path, new MemoryStream(a), new MemoryStream(b), default));
+
+    [Fact]
+    public async Task Timestamp_pyc_ignores_its_source_mtime()
+    {
+        var (same, d) = await ComparePyc(Pyc(0, 1763413985), Pyc(0, 1763414000));
+        Assert.True(same);
+        Assert.Empty(d.Runs);
+    }
+
+    [Fact]
+    public async Task Pyc_mtime_bytes_count_elsewhere()
+    {
+        var (same, d) = await ComparePyc(Pyc(1, 1763413985), Pyc(1, 1763414000)); // hash-based: bytes 8-15 are the source hash
+        Assert.False(same);
+        Assert.Equal(8, Assert.Single(d.Runs).Offset);
+        (same, d) = await ComparePyc(Pyc(0, 1763413985), Pyc(0, 1763414000), "lib/m.py"); // not a pyc
+        Assert.False(same);
+        Assert.Single(d.Runs);
+    }
+
+    [Fact]
+    public async Task Timestamp_pyc_differing_in_code_still_differs()
+    {
+        var (same, d) = await ComparePyc(Pyc(0, 1763413985, 1), Pyc(0, 1763414000, 2));
+        Assert.False(same);
+        Assert.Equal(20, Assert.Single(d.Runs).Offset); // the mtime run is not reported
+    }
+
     private const string ListA = """
         package-attributes:
         	name: xxhash
