@@ -174,6 +174,29 @@ public partial class ApiTests
     }
 
     [Fact]
+    public async Task Queue_top_n_skips_ports_whose_dependencies_are_not_published()
+    {
+        var admin = await app.SignedInAsync();
+        await SetPriorityAsync("foo", 9);       // needs zlib, not published yet
+        await SetPriorityAsync("openexr30", 5); // no dependency rows: ready
+        await SetPriorityAsync("zlib", 6);
+        await app.WithDbAsync(async db =>
+        {
+            db.PortDependencies.Add(new PortDependency { Platform = "arm64", PortName = "foo", DependsOn = "zlib" });
+            await db.SaveChangesAsync();
+        });
+
+        var first = (await (await admin.PostAsJsonAsync("/api/priorities/arm64/queue-top", new { count = 5 })).Content.ReadFromJsonAsync<List<JobView>>())!;
+        Assert.Equal(["zlib", "openexr30"], first.Select(j => j.PortName));
+
+        // zlib (claimed first, higher priority) published: foo is ready now.
+        var (_, client) = await app.BuildClientAsync(admin);
+        await BuildTwiceAsync(admin, client, (Hpkg("zlib"), [3]));
+        var rest = (await (await admin.PostAsJsonAsync("/api/priorities/arm64/queue-top", new { count = 5 })).Content.ReadFromJsonAsync<List<JobView>>())!;
+        Assert.Equal(["foo"], rest.Select(j => j.PortName));
+    }
+
+    [Fact]
     public async Task Queue_top_n_is_a_conflict_before_priorities_are_calculated()
     {
         var admin = await app.SignedInAsync();
