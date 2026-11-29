@@ -140,7 +140,8 @@ public static class AdminEndpoints
             return Results.Accepted();
         });
 
-        // The highest-priority outstanding ports with nothing published, queued or building on the platform yet, and not blocked by a build issue.
+        // The highest-priority outstanding ports with nothing published, queued or building on the platform yet, not blocked by a build issue,
+        // and ready: every port they need directly is published there (bottom-up, so a build does not fail resolving its dependencies).
         g.MapPost("/priorities/{platform}/queue-top", async (string platform, QueueTopRequest? req, ClaimsPrincipal user, UserManager<AppUser> users, AppDbContext db, PriorityComputer priorities) =>
         {
             if (!Validate.IsPlatform(platform)) return Results.NotFound();
@@ -151,7 +152,9 @@ public static class AdminEndpoints
                 .Where(p => p.Platform == platform && p.Outstanding
                     && !PublicEndpoints.Published(db).Any(k => k.Platform == platform && k.PortName == p.PortName)
                     && !db.Jobs.Any(j => j.Platform == platform && j.Recipe!.PortName == p.PortName && JobStatuses.Active.Contains(j.Status))
-                    && !BuildIssues.Blocking(db).Any(j => j.Platform == platform && j.Recipe!.PortName == p.PortName))
+                    && !BuildIssues.Blocking(db).Any(j => j.Platform == platform && j.Recipe!.PortName == p.PortName)
+                    && !db.PortDependencies.Any(d => d.Platform == platform && d.PortName == p.PortName
+                        && !PublicEndpoints.Published(db).Any(k => k.Platform == platform && k.PortName == d.DependsOn)))
                 .OrderByDescending(p => p.PinnedAt).ThenByDescending(p => p.Priority).ThenBy(p => p.PortName).Take(count).ToListAsync();
             var ids = new List<long>();
             foreach (var p in top) ids.AddRange((await QueueAsync(db, p.Recipe!, [platform], users.GetUserId(user)!)).Select(j => j.Id));
