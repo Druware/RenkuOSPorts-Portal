@@ -58,7 +58,7 @@ public static partial class PriorityGraph
     /// <item>Each port's recipe is its newest stable one, else its newest untested one, else its newest (HaikuPorter without ALLOW_UNTESTED).</item>
     /// <item>Port X needs port Y if one of X's BUILD_REQUIRES or BUILD_PREREQUIRES, or a runtime REQUIRES of a package those pull in
     /// (followed transitively, as installing them needs it), resolves to a package of Y. Names only the system provides, and names
-    /// no recipe provides, are ignored.</item>
+    /// no recipe provides, are ignored. Among several providers it prefers the named package, then one of a published port.</item>
     /// <item>Priority(Y) counts the outstanding ports that reach Y through such edges with only outstanding ports in between:
     /// a published intermediate already satisfies its dependents. Each port is counted once, so cycles terminate.</item>
     /// </list>
@@ -105,6 +105,7 @@ public static partial class PriorityGraph
             var plain = e.Split(':', 2)[^1];
             return chosen[e] = cands
                 .OrderByDescending(p => p.ToLowerInvariant() == e || p.ToLowerInvariant() == plain)
+                .ThenByDescending(p => publishedPorts.Contains(packages[p].Port)) // HaikuPorter takes the one it can install
                 .ThenByDescending(p => ports[packages[p].Port].Status == "stable")
                 .ThenByDescending(p => !p.EndsWith("_bootstrap"))
                 .ThenByDescending(p => p, StringComparer.Ordinal).First();
