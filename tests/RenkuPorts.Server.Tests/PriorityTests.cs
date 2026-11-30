@@ -65,6 +65,20 @@ public partial class ApiTests
     }
 
     [Fact]
+    public void Provider_choice_prefers_a_published_port()
+    {
+        // haikuwebkit on arm64: cmd:llvm_ar comes from llvm12..llvm23; only llvm12 is published.
+        var recipes = new[]
+        {
+            R("llvm12", "12.0.1", "all", "llvm12 = 12.0.1\ncmd:llvm_ar = 12.0.1"),
+            R("llvm23", "23.1.0", "all", "llvm23 = 23.1.0\ncmd:llvm_ar = 23.1.0"),
+            R("haikuwebkit", "1", "all", more: new() { ["BUILD_PREREQUIRES"] = "cmd:llvm_ar" }),
+        };
+        Assert.Equal(["llvm12"], PriorityGraph.Compute(recipes, "arm64", new HashSet<string> { "llvm12" }).Single(r => r.PortName == "haikuwebkit").Needs);
+        Assert.Equal(["llvm23"], PriorityGraph.Compute(recipes, "arm64", new HashSet<string>()).Single(r => r.PortName == "haikuwebkit").Needs);
+    }
+
+    [Fact]
     public void Recipe_choice_prefers_stable_over_newer_arch_untested()
     {
         var recipes = new[] { R("gcc", "13.3.0", "all !x86_gcc2"), R("gcc", "15.3.0", "all ?arm64") };
