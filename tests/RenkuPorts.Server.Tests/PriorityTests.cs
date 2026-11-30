@@ -79,6 +79,26 @@ public partial class ApiTests
     }
 
     [Fact]
+    public void Packages_are_the_names_the_recipe_declares()
+    {
+        // glib2-2.90.1 builds gobject_introspection (another version, another name) as subpackages.
+        var recipes = new[]
+        {
+            R("glib2", "2.90.1", "all", more: new()
+            {
+                ["PROVIDES_devel"] = "glib2_devel = 2.90.1",
+                ["PROVIDES_gi"] = "gobject_introspection = 1.86.0", ["PACKAGE_NAME_gi"] = "gobject_introspection",
+                ["PROVIDES_gi_devel"] = "gobject_introspection_devel = 1.86.0", ["PACKAGE_NAME_gi_devel"] = "gobject_introspection_devel",
+                ["PROVIDES_debuginfo"] = "glib2_debuginfo = 2.90.1",
+            }),
+            R("zlib", "1.3.2", "all"),
+        };
+        var res = PriorityGraph.Compute(recipes, "arm64", new HashSet<string>()).ToDictionary(r => r.PortName);
+        Assert.Equal(["glib2", "glib2_debuginfo", "glib2_devel", "gobject_introspection", "gobject_introspection_devel"], res["glib2"].Packages);
+        Assert.Equal(["zlib"], res["zlib"].Packages);
+    }
+
+    [Fact]
     public void Recipe_choice_prefers_stable_over_newer_arch_untested()
     {
         var recipes = new[] { R("gcc", "13.3.0", "all !x86_gcc2"), R("gcc", "15.3.0", "all ?arm64") };
@@ -375,5 +395,33 @@ public partial class ApiTests
             Assert.Equal([("arm64", "openexr30", "foo"), ("arm64", "openexr30", "zlib")], await Edges());
         }
         finally { File.WriteAllText(Recipe("media-libs/openexr", "openexr30-3.0.5.recipe"), "SUMMARY=\"test\"\n"); }
+    }
+
+    [Fact]
+    public async Task Recompute_stores_each_platforms_declared_package_names_and_drops_the_ones_gone()
+    {
+        var zlib = Path.Combine(app.PortsTree, "sys-libs/zlib/zlib-1.3.2.recipe");
+        async Task<List<(string, string)>> Packages(string port)
+        {
+            List<(string, string)> rows = [];
+            await app.WithDbAsync(async db => rows = (await db.PortPackages.Where(p => p.PortName == port && (p.Platform == "arm64" || p.Platform == "x86_64")).ToListAsync())
+                .Select(p => (p.Platform, p.PackageName)).Order().ToList());
+            return rows;
+        }
+        var computer = app.Services.GetRequiredService<PriorityComputer>();
+        try
+        {
+            // Evaluated with bash: a renamed subpackage on arm64 only, and defineDebugInfoPackage.
+            File.WriteAllText(zlib, "ARCHITECTURES=\"all\"\ndefineDebugInfoPackage zlib$secondaryArchSuffix\n"
+                + "if [ \"$targetArchitecture\" = arm64 ]; then PROVIDES_gi=\"gobject_introspection = 1.86.0\"; PACKAGE_NAME_gi=\"gobject_introspection$secondaryArchSuffix\"; fi\n");
+            Assert.True(await computer.ComputeAsync(default));
+            Assert.Equal([("arm64", "gobject_introspection"), ("arm64", "zlib"), ("arm64", "zlib_debuginfo"), ("x86_64", "zlib"), ("x86_64", "zlib_debuginfo")],
+                await Packages("zlib"));
+
+            File.WriteAllText(zlib, "ARCHITECTURES=\"all\"\n");
+            Assert.True(await computer.ComputeAsync(default));
+            Assert.Equal([("arm64", "zlib"), ("x86_64", "zlib")], await Packages("zlib"));
+        }
+        finally { File.WriteAllText(zlib, "SUMMARY=\"test\"\n"); }
     }
 }

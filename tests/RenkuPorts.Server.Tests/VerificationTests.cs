@@ -323,6 +323,52 @@ public partial class ApiTests
     }
 
     [Fact]
+    public async Task Ownership_follows_the_package_names_the_recipes_declare_on_the_platform()
+    {
+        var admin = await app.SignedInAsync();
+        var (_, client) = await app.BuildClientAsync(admin);
+        await QueueAsync(admin, "zlib");
+        var job = await ClaimAsync(client);
+        // As a priority computation stores them: zlib renames a subpackage (glib2's gobject_introspection, at another version);
+        // zlib_devel is declared by foo here, and only on arm64.
+        await app.WithDbAsync(async db =>
+        {
+            db.PortPackages.AddRange(
+                new PortPackage { Platform = "arm64", PackageName = "gobject_introspection", PortName = "zlib" },
+                new PortPackage { Platform = "arm64", PackageName = "zlib_devel", PortName = "foo" },
+                new PortPackage { Platform = "x86_64", PackageName = "zlib_extra", PortName = "foo" });
+            await db.SaveChangesAsync();
+        });
+        async Task<bool> Extra(string name)
+        {
+            var res = await UploadAsync(client, job.JobId, $"{name}-1.86.0-9-arm64.hpkg", Encoding.UTF8.GetBytes(name));
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+            return (await res.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("extra").GetBoolean();
+        }
+        Assert.False(await Extra("gobject_introspection"));
+        Assert.False(await Extra("gobject_introspection_debuginfo")); // goes with the declared package
+        Assert.True(await Extra("zlib_devel"));                       // declared by another port
+        Assert.False(await Extra("zlib_extra"));                      // declared on x86_64 only: the name rule
+        Assert.True(await Extra("foo"));
+
+        // No row: the name rule, where a longer port name claims its packages.
+        await app.WithDbAsync(async db =>
+        {
+            db.Recipes.Add(new Recipe { PortName = "gcc_bootstrap", Category = "x", Version = "1", RecipePath = "x/gcc_bootstrap/gcc_bootstrap-1.recipe" });
+            await db.SaveChangesAsync();
+            try
+            {
+                Assert.True(await Endpoints.BuildClientApi.BelongsToPortAsync(db, "arm64", "gcc-13-1-arm64.hpkg", "gcc"));
+                Assert.True(await Endpoints.BuildClientApi.BelongsToPortAsync(db, "arm64", "gcc_syslibs-13-1-arm64.hpkg", "gcc"));
+                Assert.False(await Endpoints.BuildClientApi.BelongsToPortAsync(db, "arm64", "gcc_bootstrap-13-1-arm64.hpkg", "gcc"));
+                Assert.False(await Endpoints.BuildClientApi.BelongsToPortAsync(db, "arm64", "gcc_bootstrap_syslibs-13-1-arm64.hpkg", "gcc"));
+                Assert.True(await Endpoints.BuildClientApi.BelongsToPortAsync(db, "arm64", "gcc_bootstrap_syslibs-13-1-arm64.hpkg", "gcc_bootstrap"));
+            }
+            finally { await db.Recipes.Where(r => r.PortName == "gcc_bootstrap").ExecuteDeleteAsync(); }
+        });
+    }
+
+    [Fact]
     public async Task Concurrent_claims_of_the_second_build_have_exactly_one_winner_and_never_the_first_builder()
     {
         var admin = await app.SignedInAsync();

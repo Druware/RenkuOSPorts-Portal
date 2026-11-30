@@ -320,6 +320,18 @@ public class PortDependency
 }
 
 /// <summary>
+/// A package name a recipe declares on a platform (the main package, and each <c>PACKAGE_NAME_*</c> or <c>&lt;port&gt;_&lt;suffix&gt;</c>
+/// of a <c>PROVIDES_*</c>), written with <see cref="PortPriority"/>: which port's build an uploaded package belongs to
+/// (<see cref="Endpoints.BuildClientApi.BelongsToPortAsync"/>).
+/// </summary>
+public class PortPackage
+{
+    public string Platform { get; set; } = "";
+    public string PackageName { get; set; } = "";
+    public string PortName { get; set; } = "";
+}
+
+/// <summary>
 /// A personal API token for an admin (<see cref="Endpoints.ApiTokenHandler"/>): <c>rpat_</c> plus 256 random bits, shown once. It acts
 /// as its user only within <see cref="Scope"/> (only <c>issues</c>: the build-issue endpoints) and only while the user may sign in and is an admin.
 /// </summary>

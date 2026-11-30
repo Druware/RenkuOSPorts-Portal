@@ -15,7 +15,10 @@ namespace RenkuPorts.Server.Services;
 /// <param name="Priority">Outstanding ports that need this one built first, directly or through other outstanding ports.</param>
 /// <param name="Dependents">Outstanding ports that need it directly.</param>
 /// <param name="Needs">The ports it needs directly (the edges <paramref name="Priority"/> follows); empty unless it is outstanding.</param>
-public record PortPriorityResult(string PortName, string RecipePath, bool Outstanding, int Priority, int Dependents, IReadOnlyList<string> Needs);
+/// <param name="Packages">The package names its recipe declares on this platform: the port name and each <c>PROVIDES_*</c>'s
+/// <c>PACKAGE_NAME_*</c> or <c>&lt;port&gt;_&lt;suffix&gt;</c>. A name two ports declare is listed for one of them only.</param>
+public record PortPriorityResult(string PortName, string RecipePath, bool Outstanding, int Priority, int Dependents, IReadOnlyList<string> Needs,
+    IReadOnlyList<string> Packages);
 
 /// <summary>
 /// The port dependency graph of one architecture and the priorities read from it, after RenkuOSPorts'
@@ -161,13 +164,14 @@ public static partial class PriorityGraph
                 }
         }
 
+        var packagesOf = packages.ToLookup(p => p.Value.Port, p => p.Key);
         var result = new List<PortPriorityResult>(names.Length);
         for (var y = 0; y < names.Length; y++)
         {
             reach[y][y >> 6] &= ~(1UL << (y & 63)); // a port on a cycle reaches itself; it is not its own dependent
             var count = reach[y].Sum(w => global::System.Numerics.BitOperations.PopCount(w));
             result.Add(new(names[y], ports[names[y]].Recipe.RecipePath, Outstanding(names[y]), count, dependents[names[y]].Count,
-                needsOf.GetValueOrDefault(names[y]) ?? []));
+                needsOf.GetValueOrDefault(names[y]) ?? [], [.. packagesOf[names[y]].Order(StringComparer.Ordinal)]));
         }
         return result;
     }
@@ -282,8 +286,8 @@ public sealed class PriorityComputer(IServiceScopeFactory scopes, BlobContainerC
     }
 
     /// <summary>
-    /// Brings the platform's priority and dependency rows to <paramref name="computed"/> in one transaction, writing only the rows that
-    /// changed: deleting and re-adding all ~137k edges per platform each time timed out on the shared Basic tier database.
+    /// Brings the platform's priority, dependency and package rows to <paramref name="computed"/> in one transaction, writing only the
+    /// rows that changed: deleting and re-adding all ~137k edges per platform each time timed out on the shared Basic tier database.
     /// </summary>
     private static async Task SaveAsync(AppDbContext db, string platform, List<PortPriorityResult> computed, Dictionary<string, int> recipeIds, CancellationToken ct)
     {
@@ -310,6 +314,13 @@ public sealed class PriorityComputer(IServiceScopeFactory scopes, BlobContainerC
             foreach (var d in await db.PortDependencies.Where(d => d.Platform == platform).ToListAsync(ct))
                 if (!edges.Remove((d.PortName, d.DependsOn))) db.PortDependencies.Remove(d);
             db.PortDependencies.AddRange(edges.Select(e => new PortDependency { Platform = platform, PortName = e.PortName, DependsOn = e.DependsOn }));
+            // The key compares as SQL Server's collation does (case-insensitive), so names differing only in case keep the first.
+            var owners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var c in computed) foreach (var p in c.Packages) owners.TryAdd(p, c.PortName);
+            foreach (var p in await db.PortPackages.Where(p => p.Platform == platform).ToListAsync(ct))
+                if (owners.Remove(p.PackageName, out var port)) p.PortName = port; // tracked: saved only if it changed
+                else db.PortPackages.Remove(p);
+            db.PortPackages.AddRange(owners.Select(o => new PortPackage { Platform = platform, PackageName = o.Key, PortName = o.Value }));
             await db.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
         });
