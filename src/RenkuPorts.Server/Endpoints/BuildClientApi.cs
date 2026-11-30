@@ -159,7 +159,7 @@ public static partial class BuildClientApi
                     DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out buildDate))
                 return BadRequest("buildDate must be an ISO-8601 date.");
 
-            var extra = !await BelongsToPortAsync(db, fileName, job.Recipe!.PortName);
+            var extra = !await BelongsToPortAsync(db, job.Platform, fileName, job.Recipe!.PortName);
             var staged = await db.StagedPackages.AsNoTracking().FirstOrDefaultAsync(p => p.BuildId == build!.Id && p.FileName == fileName, ct);
             if (staged is not null && staged.Sha256 != sha) return Conflict($"{fileName} was already uploaded for this build with sha256 {staged.Sha256}.");
             // Existing packages are never replaced (a rebuild without a revision bump); extras are not published, so they cannot clash.
@@ -364,14 +364,22 @@ public static partial class BuildClientApi
     }
 
     /// <summary>
-    /// Whether an uploaded package belongs to <paramref name="port"/>: its name (the file name up to the first '-') is the port name
-    /// or starts with <c>port_</c>, and no longer port name in the recipes claims it (<c>gcc_bootstrap_x</c> belongs to a
+    /// Whether an uploaded package belongs to <paramref name="port"/> on <paramref name="platform"/>. Its name (the file name up to the
+    /// first '-') is looked up in the package names the recipes declare there (<see cref="PortPackage"/>, so glib2's
+    /// <c>PACKAGE_NAME_gi="gobject_introspection"</c> is glib2's); a <c>&lt;name&gt;_debuginfo</c> not declared itself goes with
+    /// <c>&lt;name&gt;</c>. A name no recipe declares (or a platform not computed yet) falls back to the name: it is the port name or
+    /// starts with <c>port_</c>, and no longer port name in the recipes claims it (<c>gcc_bootstrap_x</c> belongs to a
     /// <c>gcc_bootstrap</c> port, not to <c>gcc</c>).
     /// </summary>
-    /// <remarks>shortcut: by name, not the recipe's evaluated PACKAGE_NAME_* (a renamed subpackage counts as an extra); evaluate the recipe if a port needs it.</remarks>
-    public static async Task<bool> BelongsToPortAsync(AppDbContext db, string fileName, string port)
+    /// <remarks>shortcut: the declared names come from the recipe version the priority graph chose for each port, not necessarily
+    /// the job's recipe, so a subpackage renamed in only one version falls back to the name rule; key the rows by recipe if that bites.</remarks>
+    public static async Task<bool> BelongsToPortAsync(AppDbContext db, string platform, string fileName, string port)
     {
         var name = fileName.Split('-')[0];
+        var baseName = name.EndsWith("_debuginfo", StringComparison.Ordinal) ? name[..^"_debuginfo".Length] : name;
+        var owners = await db.PortPackages.AsNoTracking().Where(p => p.Platform == platform && (p.PackageName == name || p.PackageName == baseName)).ToListAsync();
+        if ((owners.FirstOrDefault(p => string.Equals(p.PackageName, name, StringComparison.OrdinalIgnoreCase)) ?? owners.FirstOrDefault()) is { } owner)
+            return owner.PortName == port;
         if (name != port && !name.StartsWith(port + "_", StringComparison.Ordinal)) return false;
         if (name == port) return true;
         var longer = new List<string> { name };

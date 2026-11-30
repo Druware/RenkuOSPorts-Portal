@@ -803,6 +803,26 @@ namespace RenkuPorts.Server.Data.Migrations
                     b.ToTable("PortDependencies");
                 });
 
+            modelBuilder.Entity("RenkuPorts.Server.Data.PortPackage", b =>
+                {
+                    b.Property<string>("Platform")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("PackageName")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("PortName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.HasKey("Platform", "PackageName");
+
+                    b.ToTable("PortPackages");
+                });
+
             modelBuilder.Entity("RenkuPorts.Server.Data.PortPriority", b =>
                 {
                     b.Property<string>("Platform")

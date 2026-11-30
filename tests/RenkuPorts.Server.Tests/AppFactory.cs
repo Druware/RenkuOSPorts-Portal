@@ -146,6 +146,7 @@ public class AppFactory : WebApplicationFactory<Program>
         await db.BuildIssues.ExecuteDeleteAsync();
         await db.PortPriorities.ExecuteDeleteAsync();
         await db.PortDependencies.ExecuteDeleteAsync();
+        await db.PortPackages.ExecuteDeleteAsync();
         if (!await db.Recipes.AnyAsync()) await RecipeScanner.SyncAsync(db, PortsTree, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
     }
 

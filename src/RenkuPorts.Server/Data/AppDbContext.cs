@@ -18,6 +18,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : IdentityDbCo
     public DbSet<EgressUsage> EgressUsage => Set<EgressUsage>();
     public DbSet<PortPriority> PortPriorities => Set<PortPriority>();
     public DbSet<PortDependency> PortDependencies => Set<PortDependency>();
+    public DbSet<PortPackage> PortPackages => Set<PortPackage>();
     public DbSet<BuildIssue> BuildIssues => Set<BuildIssue>();
     public DbSet<ApiToken> ApiTokens => Set<ApiToken>();
 
@@ -171,6 +172,14 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : IdentityDbCo
             e.Property(x => x.Platform).HasMaxLength(16);
             e.Property(x => x.PortName).HasMaxLength(200);
             e.Property(x => x.DependsOn).HasMaxLength(200);
+        });
+
+        b.Entity<PortPackage>(e =>
+        {
+            e.HasKey(x => new { x.Platform, x.PackageName });
+            e.Property(x => x.Platform).HasMaxLength(16);
+            e.Property(x => x.PackageName).HasMaxLength(200);
+            e.Property(x => x.PortName).HasMaxLength(200);
         });
 
         b.Entity<Import>(e =>
