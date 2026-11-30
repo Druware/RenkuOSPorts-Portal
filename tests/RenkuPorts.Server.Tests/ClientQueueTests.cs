@@ -156,7 +156,9 @@ public partial class ApiTests
         var exr = await QueueAsync(admin, "openexr30");
         var exrX86 = await QueueAsync(admin, "openexr30", "x86");
         Assert.Equal(zlib.Id, (await ClaimAsync(cx)).JobId); // X builds zlib
-        Assert.Equal(foo.Id, (await ClaimAsync(cy)).JobId);  // Y (same owner) builds foo
+        // Y (same owner) builds foo; set directly, as the claim waits until zlib is published.
+        await app.WithDbAsync(db => db.Jobs.Where(j => j.Id == foo.Id).ExecuteUpdateAsync(s => s
+            .SetProperty(j => j.Status, JobStatus.InProgress).SetProperty(j => j.ClaimedByClientId, y.Id).SetProperty(j => j.ClaimedAt, DateTime.UtcNow)));
 
         var seen = (await ClientJobsAsync(cx)).Items.ToDictionary(j => j.Id);
         Assert.Equal(["foo", "zlib"], seen[exr.Id].WaitingOn); // nearest first

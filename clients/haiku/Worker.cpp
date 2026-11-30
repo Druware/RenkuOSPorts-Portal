@@ -230,7 +230,7 @@ Worker::_ProcessJob(const BMessage& job)
 	BString packages = BString(tree) << "/packages";
 	std::vector<BString> env = {BString("RENKUPORTS_PLATFORM=") << platform,
 		BString("RENKUPORTS_JOB_ID=") << id, BString("RENKUPORTS_RECIPE_PATH=") << recipe};
-	std::vector<BString> argv;
+	std::vector<BString> argv, clean;	//!< clean: HaikuPorter's -c, which removes the port's work directory
 	std::map<BString, time_t> before;
 	BString setupError;	//!< fails the job without running the build
 	if (fake) {
@@ -317,6 +317,7 @@ Worker::_ProcessJob(const BMessage& job)
 		env.push_back("PYTHONHASHSEED=0");
 		argv = {fSettings.haikuporter, BString("--config=") << config, "-y",
 			"--no-source-packages", "--get-dependencies", BString("-j") << fSettings.jobs, name};
+		clean = {fSettings.haikuporter, BString("--config=") << config, "-c", name};
 	}
 	int exitCode = 1;
 	if (setupError.IsEmpty()) {
@@ -324,7 +325,12 @@ Worker::_ProcessJob(const BMessage& job)
 		for (const BString& a : argv)
 			line << " " << a;
 		_Log("%s", line.String());
+		// HaikuPorter keeps work-<version>/ after a build: clear it before (a clean build) and after (the disk).
+		if (!clean.empty() && _Run(clean, env, nullptr, false) != 0)
+			_Log("warning: cleaning the work directory of %s failed; building on it", name.String());
 		exitCode = _Run(argv, env);
+		if (!clean.empty() && _Run(clean, env, nullptr, false) != 0)
+			_Log("warning: cleaning the work directory of %s failed after the build", name.String());
 	}
 
 	// The packages to upload: the test command's out dir, or what HaikuPorter added to or rewrote in the
