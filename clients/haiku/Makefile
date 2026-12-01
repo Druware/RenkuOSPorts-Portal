@@ -4,7 +4,7 @@
 NAME = RenkuPortsBuilder
 TYPE = APP
 APP_MIME_SIG = application/x-vnd.RenkuOS-PortsBuilder
-SRCS = Main.cpp Worker.cpp ApiClient.cpp Settings.cpp
+SRCS = Main.cpp Worker.cpp ApiClient.cpp Settings.cpp DeskbarView.cpp
 RDEFS = Builder.rdef
 RSRCS =
 # libnetservices.a: the legacy HTTP kit (BHttpRequest); libshared.a: BJson.
