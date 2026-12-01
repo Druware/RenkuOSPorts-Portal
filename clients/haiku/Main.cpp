@@ -362,7 +362,7 @@ public:
 	/** Every quit (Deskbar, the tray item, hey, shutdown) comes here; the window's close button does not. */
 	bool QuitRequested() override
 	{
-		if (fWindow->Lock()) {
+		if (fWindow != NULL && fWindow->Lock()) {
 			fWindow->SetQuitting();
 			fWindow->Unlock();
 		}
