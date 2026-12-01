@@ -31,6 +31,17 @@ enum {
 	MSG_WORKER_EXITED = 'wexi'
 };
 
+/** Messages to the application, from the Deskbar tray item (DeskbarView.cpp) or `hey`. */
+enum {
+	MSG_START = 'strt', MSG_PAUSE = 'paus', MSG_STOP = 'stop',
+	MSG_SHOW = 'show',			//!< show and activate the window
+	MSG_QUERY_STATE = 'qsta',	//!< "reply": messenger that gets a MSG_TRAY_STATE
+	MSG_TRAY_STATE = 'tsta'		//!< "building" (a job is building), "running" (worker loop), "paused"
+};
+
+/** The tray item's name in the Deskbar (its view name). */
+#define TRAY_ITEM_NAME "RenkuPortsBuilder"
+
 
 /** Settings, stored as key=value lines in ~/config/settings/RenkuPortsBuilder (mode 0600: it holds the secret). */
 struct Settings {
