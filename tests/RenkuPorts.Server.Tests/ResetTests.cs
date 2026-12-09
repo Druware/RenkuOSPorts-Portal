@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using RenkuPorts.Server.Data;
 using RenkuPorts.Server.Services;
 
@@ -44,6 +45,7 @@ public partial class ApiTests
         await app.WithDbAsync(db => db.Jobs.Where(j => j.Id == armJob.Id).ExecuteUpdateAsync(s => s.SetProperty(j => j.HasLog, true)));
         await PutBlobAsync(RepoIndexer.IndexBlob("arm64", "repo"), "old repo");
         await PutBlobAsync(RepoIndexer.IndexBlob("arm64", "repo.sha256"), "old sha");
+        await PutBlobAsync(RepoIndexer.IndexBlob("arm64", "manifest"), "old manifest");
         var armImport = await AddImportAsync("arm64", ImportStatus.Running);
 
         // x86: a job being built with a staged upload, an import and an index.
@@ -78,7 +80,7 @@ public partial class ApiTests
         Assert.True(t.Blobs >= 4); // the package blob, the log, repo and repo.sha256; the shared test container may hold index files of earlier runs
         Assert.Equal(16, t.Bytes);
 
-        foreach (var n in new[] { publishedBlob, $"logs/{armJob.Id}.log", RepoIndexer.IndexBlob("arm64", "repo"), RepoIndexer.IndexBlob("arm64", "repo.sha256") })
+        foreach (var n in new[] { publishedBlob, $"logs/{armJob.Id}.log", RepoIndexer.IndexBlob("arm64", "repo"), RepoIndexer.IndexBlob("arm64", "repo.sha256"), RepoIndexer.IndexBlob("arm64", "manifest") })
             Assert.False(await BlobExists(n), n);
         Assert.Equal(HttpStatusCode.NotFound, (await app.CreateClient().GetAsync($"/repo/arm64/packages/{published}")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await app.CreateClient().GetAsync("/repo/arm64/repo")).StatusCode);
@@ -95,5 +97,11 @@ public partial class ApiTests
             Assert.Equal(recipes, await db.Recipes.CountAsync());
             Assert.Equal(clients, await db.BuildClients.CountAsync());
         });
+
+        // A build with no packages left deletes the index files a stale build left behind, manifest included.
+        foreach (var f in new[] { "repo.sha256", "repo", "manifest" }) await PutBlobAsync(RepoIndexer.IndexBlob("arm64", f), "stale");
+        Assert.True(await app.Services.GetRequiredService<RepoIndexer>().BuildAsync("arm64", force: true, default));
+        foreach (var f in new[] { "repo.sha256", "repo", "manifest" }) Assert.False(await BlobExists(RepoIndexer.IndexBlob("arm64", f)), f);
+        Assert.Equal(HttpStatusCode.NotFound, (await app.CreateClient().GetAsync("/repo/arm64/manifest")).StatusCode);
     }
 }

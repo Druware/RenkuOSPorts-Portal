@@ -59,15 +59,19 @@ public partial class ApiTests
         }
     }
 
-    [Fact]
-    public async Task Index_files_are_served_and_counted_over_the_egress_cap()
+    [Theory]
+    [InlineData("repo.info")]
+    [InlineData("manifest")]
+    public async Task Index_files_are_served_and_counted_over_the_egress_cap(string file)
     {
-        var blob = Blobs.GetBlobClient(RepoIndexer.IndexBlob("x86", "repo.info"));
+        var blob = Blobs.GetBlobClient(RepoIndexer.IndexBlob("x86", file));
         await blob.UploadAsync(BinaryData.FromBytes([1, 2, 3]), overwrite: true);
         try
         {
             await SetEgressAsync(1, Egress.BytesPerGb);
-            Assert.Equal([1, 2, 3], await app.CreateClient().GetByteArrayAsync("/repo/x86/repo.info"));
+            var res = await app.CreateClient().GetAsync($"/repo/x86/{file}");
+            Assert.Equal([1, 2, 3], await res.Content.ReadAsByteArrayAsync());
+            Assert.True(res.Headers.CacheControl!.NoCache);
             var usage = (await (await app.SignedInAsync()).GetFromJsonAsync<EgressView>("/api/settings/egress"))!;
             Assert.Equal(Egress.BytesPerGb + 3, usage.BytesServed);
         }

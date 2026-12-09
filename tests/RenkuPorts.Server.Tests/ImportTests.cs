@@ -124,6 +124,15 @@ public partial class ApiTests
         var repo = Path.Combine(src, "portal.repo");
         File.WriteAllBytes(repo, await anon.GetByteArrayAsync("/repo/arm64/repo"));
         Assert.Equal(real[..2].Order(), (await tools.ListAsync(repo, default)).Order());
+
+        // The manifest names the same repo and lists the indexed packages with their checksums.
+        var manifest = (await anon.GetStringAsync("/repo/arm64/manifest")).Split('\n');
+        var state = (await indexer.StateAsync("arm64"))!;
+        var repoSha = (await anon.GetStringAsync("/repo/arm64/repo.sha256")).Trim();
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(repo))), repoSha);
+        Assert.StartsWith($"# repo-sha256 {repoSha} built {state.BuiltAt:yyyy-MM-ddTHH:mm:ssZ}", manifest[0]);
+        Assert.Equal(state.Packages.Select(p => $"{p.Sha256}  {p.FileName}").Order(StringComparer.Ordinal).Append(""), manifest[1..]);
+        Assert.Equal(real[..2].Order(StringComparer.Ordinal), manifest[1..^1].Select(l => l[66..]));
         Directory.Delete(src, true);
     }
 
