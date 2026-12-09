@@ -1,6 +1,6 @@
 # HTTP mirrors of the pkgman repositories
 
-**Status:** Steps 1 and 2 implemented (2026-12-09); step 3 (operator doc, real mirror test) pending.
+**Status:** Steps 1 and 2 implemented and step 3's operator doc written (2026-12-09); the real-mirror check on a Haiku box is still open.
 
 Let other sites mirror the per-platform pkgman repositories that the RenkuPorts app serves, efficiently and incrementally, where a mirror is nothing more than a plain static web server fed by a shell script from cron: no S3 credentials, no backend, no account with us. The pkgman findings this rests on (retry behaviour, `Range`, 302 versus 308, the `repo`/`repo.sha256` pair, `full-sync` downgrades, name reuse) are in [mirrors-and-pkgman-versioning.md](mirrors-and-pkgman-versioning.md) and are not repeated here; section numbers below refer to it.
 
@@ -64,7 +64,7 @@ The script never needs to know the master's database, blobs or egress state; eve
 
 ## Mirror operator guidance
 
-This section is the outline of a future `docs/mirroring.md`.
+The full operator guide is [mirroring.md](../mirroring.md); the points below are its outline.
 
 - **Cadence.** Run the script from cron. Hourly is cheap, because a run with nothing new is one 65-byte request; daily is fine for a mirror that can be a few hours behind. Mirrors that seed from another mirror should point at it, not at the app. Example crontab line, hourly at minute 17: `17 * * * * /path/mirror-sync.sh https://<host>/repo x86_64 /srv/mirror/x86_64`, one line per platform. The script prints only when the index changed (one line) or something went wrong, so cron mail means a change or an error and silence means nothing to do.
 - **Static server.** Any plain web server: it must support `Range` (206) for `packages/`, answer 404 for anything missing, send `Cache-Control: no-cache` for `repo`, `repo.info`, `repo.sha256` and `manifest` (packages may be cached; they are immutable by name on a healthy mirror), and never put rate limiting, a WAF challenge or a bot rule in front that answers 429 or 5xx, because pkgman retries those forever with no back-off (section 2.4). Redirects, if any, must be 302 or 307, never 308 (pkgman does not follow it). Do not set `Content-Encoding` on packages.
@@ -83,7 +83,7 @@ This section is the outline of a future `docs/mirroring.md`.
 
 1. **Manifest and route. Done.** `RepoIndexer` writes the manifest between `repo` and `repo.sha256`; `PublicEndpoints` serves it; `Cleanup` and the empty-platform path delete it. Checks: unit tests (manifest lines equal the checked set stored in `state.json`, header hash equals `repo.sha256`, written after `repo` and before `repo.sha256`, 200 with `Cache-Control: no-cache` after a build and 404 before one, deleted on reset), plus a real index build run in the Haiku tools container, 15 of 15 passing.
 2. **`scripts/mirror-sync.sh`. Done.** Checks: `tests/mirror-sync-test.sh`, cases a to n, against `python3 -m http.server` serving a fixture upstream the test builds itself: first pull, no-op, one new package, a name reused with different bytes, a truncated download, a 404 mid-run leaving the index untouched, bad manifest names, lock handling and the rest. It passes under macOS `sh`, under `dash` with `shasum`, and under Debian `dash` with GNU tools, and `shellcheck` is clean. Not covered: a successful `Range` resume, because `http.server` has no `Range` support; test it against the app or nginx whenever that code changes (shortcut noted at `scripts/mirror-sync.sh:99`).
-3. **`docs/mirroring.md`.** The operator guidance above, written out. Check: a real mirror on a Haiku box, fed by cron, then `pkgman add-repo` against it, `pkgman refresh`, and an install and an update of a package.
+3. **`docs/mirroring.md`.** Written (2026-12-09): setup, cron, nginx and Caddy examples, user guidance, health check and troubleshooting. Still open: a real mirror on a Haiku box, fed by cron, then `pkgman add-repo` against it, `pkgman refresh`, and an install and an update of a package. A first attempt was skipped because no test VM was reachable with the usual key.
 
 ## After deploying
 
