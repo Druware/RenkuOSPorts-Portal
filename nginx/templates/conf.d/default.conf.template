@@ -83,7 +83,7 @@ server {
 
     # pkgman repository: package downloads and the index files. /repo/<platform> itself is an SPA
     # route, so only these paths under it go to the API.
-    location ~ ^/repo/[^/]+/(packages/|repo$|repo\.info$|repo\.sha256$) {
+    location ~ ^/repo/[^/]+/(packages/|repo$|repo\.info$|repo\.sha256$|manifest$) {
         limit_req zone=api burst=40 nodelay;
         include /tmp/snippets/proxy-api.conf;
     }
