@@ -11,9 +11,11 @@
 #include <Application.h>
 #include <Button.h>
 #include <CheckBox.h>
+#include <Deskbar.h>
 #include <LayoutBuilder.h>
 #include <ListView.h>
 #include <MessageRunner.h>
+#include <Roster.h>
 #include <ScrollView.h>
 #include <StringView.h>
 #include <TabView.h>
@@ -22,8 +24,7 @@
 #include <Window.h>
 
 enum {
-	MSG_SAVE = 'save', MSG_TEST = 'tst_', MSG_START = 'strt', MSG_PAUSE = 'paus', MSG_STOP = 'stop',
-	MSG_PULSE = 'puls'
+	MSG_SAVE = 'save', MSG_TEST = 'tst_', MSG_PULSE = 'puls'
 };
 
 //! The log view keeps the last part of the output; the whole log is in <work dir>/job-<id>/build.log.
@@ -35,6 +36,7 @@ public:
 	MainWindow();
 	void MessageReceived(BMessage* message) override;
 	bool QuitRequested() override;
+	void SetQuitting() { fQuitting = true; }	//!< the application quits: QuitRequested quits instead of hiding
 
 private:
 	BTextControl* _Field(const char* label, const char* value);
@@ -59,7 +61,7 @@ private:
 MainWindow::MainWindow()
 	:
 	BWindow(BRect(100, 100, 820, 640), "RenkuPorts Builder", B_TITLED_WINDOW,
-		B_ASYNCHRONOUS_CONTROLS | B_AUTO_UPDATE_SIZE_LIMITS | B_QUIT_ON_WINDOW_CLOSE),
+		B_ASYNCHRONOUS_CONTROLS | B_AUTO_UPDATE_SIZE_LIMITS),
 	fWorker(BMessenger(this))
 {
 	bool loaded = fSettings.Load() == B_OK;
@@ -249,11 +251,28 @@ MainWindow::MessageReceived(BMessage* message)
 			fWorker.WaitForExit();
 			fPaused = false;
 			_UpdateButtons();
-			if (fQuitting) {
+			if (fQuitting)
 				be_app->PostMessage(B_QUIT_REQUESTED);
-				Quit();
-			}
 			break;
+		case MSG_SHOW:
+			if (IsHidden())
+				Show();
+			if (IsMinimized())
+				Minimize(false);
+			Activate();
+			break;
+		case MSG_QUERY_STATE:
+		{
+			BMessenger reply;
+			if (message->FindMessenger("reply", &reply) != B_OK)
+				break;
+			BMessage state(MSG_TRAY_STATE);
+			state.AddBool("building", fJobStarted > 0);
+			state.AddBool("running", fWorker.IsRunning());
+			state.AddBool("paused", fPaused);
+			reply.SendMessage(&state, (BHandler*)NULL, 100000);
+			break;
+		}
 		case MSG_STATE:
 			fState->SetText(BString("State: ") << message->GetString("state", ""));
 			break;
@@ -308,13 +327,19 @@ MainWindow::MessageReceived(BMessage* message)
 }
 
 
-/** With a build running, stop it first (it is reported as failed), then quit once the worker has exited. */
+/**
+ * The close button only hides the window (the Deskbar tray item shows it again). When the application quits, a
+ * running build is stopped first (it is reported as failed), and the application quits once the worker has exited.
+ */
 bool
 MainWindow::QuitRequested()
 {
+	if (!fQuitting) {
+		Hide();
+		return false;
+	}
 	if (!fWorker.IsRunning())
 		return true;
-	fQuitting = true;
 	fWorker.Stop();
 	fState->SetText("State: stopping before quit");
 	_UpdateButtons();
@@ -326,11 +351,30 @@ MainWindow::QuitRequested()
 class App : public BApplication {
 public:
 	App() : BApplication(APP_SIGNATURE) {}
-	void ReadyToRun() override { (fWindow = new MainWindow())->Show(); }
+	void ReadyToRun() override
+	{
+		(fWindow = new MainWindow())->Show();
+		BDeskbar deskbar;
+		app_info info;
+		if (!deskbar.HasItem(TRAY_ITEM_NAME) && GetAppInfo(&info) == B_OK)
+			deskbar.AddItem(&info.ref);
+	}
+	/** Every quit (Deskbar, the tray item, hey, shutdown) comes here; the window's close button does not. */
+	bool QuitRequested() override
+	{
+		if (fWindow != NULL && fWindow->Lock()) {
+			fWindow->SetQuitting();
+			fWindow->Unlock();
+		}
+		if (!BApplication::QuitRequested())
+			return false;
+		BDeskbar().RemoveItem(TRAY_ITEM_NAME);
+		return true;
+	}
 	void MessageReceived(BMessage* message) override
 	{
 		switch (message->what) {
-			case MSG_START: case MSG_PAUSE: case MSG_STOP: case MSG_TEST:
+			case MSG_START: case MSG_PAUSE: case MSG_STOP: case MSG_TEST: case MSG_SHOW: case MSG_QUERY_STATE:
 				fWindow->PostMessage(message);
 				break;
 			default:
@@ -339,7 +383,7 @@ public:
 	}
 
 private:
-	BWindow* fWindow = NULL;
+	MainWindow* fWindow = NULL;
 };
 
 
