@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Azure.Storage.Blobs;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using RenkuPorts.Server.Services;
@@ -116,11 +117,15 @@ public partial class ApiTests
 
         // The regenerated index lists the imported packages.
         var indexer = app.Services.GetRequiredService<RepoIndexer>();
-        for (var i = 0; !await indexer.BuildAsync("arm64", force: true, default); i++)
+        async Task BuildAsync(bool force)
         {
-            Assert.True(i < 50, "index lock never became free");
-            await Task.Delay(200);
+            for (var i = 0; !await indexer.BuildAsync("arm64", force, default); i++)
+            {
+                Assert.True(i < 50, "index lock never became free");
+                await Task.Delay(200);
+            }
         }
+        await BuildAsync(force: true);
         var repo = Path.Combine(src, "portal.repo");
         File.WriteAllBytes(repo, await anon.GetByteArrayAsync("/repo/arm64/repo"));
         Assert.Equal(real[..2].Order(), (await tools.ListAsync(repo, default)).Order());
@@ -133,6 +138,29 @@ public partial class ApiTests
         Assert.StartsWith($"# repo-sha256 {repoSha} built {state.BuiltAt:yyyy-MM-ddTHH:mm:ssZ}", manifest[0]);
         Assert.Equal(state.Packages.Select(p => $"{p.Sha256}  {p.FileName}").Order(StringComparer.Ordinal).Append(""), manifest[1..]);
         Assert.Equal(real[..2].Order(StringComparer.Ordinal), manifest[1..^1].Select(l => l[66..]));
+
+        // A forced build reuses the indexed packages: with a kept package's blob gone it still succeeds and lists it.
+        var blobs = app.Services.GetRequiredService<BlobContainerClient>();
+        await blobs.GetBlobClient(state.Packages.Single(p => p.FileName == real[0]).BlobName).DeleteAsync();
+        await BuildAsync(force: true);
+        var forced = (await indexer.StateAsync("arm64"))!;
+        Assert.Null(forced.Error);
+        Assert.True(forced.BuiltAt > state.BuiltAt);
+        Assert.Equal(state.Packages, forced.Packages);
+        File.WriteAllBytes(repo, await anon.GetByteArrayAsync("/repo/arm64/repo"));
+        Assert.Equal(real[..2].Order(), (await tools.ListAsync(repo, default)).Order());
+        repoSha = (await anon.GetStringAsync("/repo/arm64/repo.sha256")).Trim();
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(repo))), repoSha);
+        Assert.StartsWith($"# repo-sha256 {repoSha} built {forced.BuiltAt:yyyy-MM-ddTHH:mm:ssZ}", (await anon.GetStringAsync("/repo/arm64/manifest")).Split('\n')[0]);
+
+        // After a failed build (Error stored, last good listing kept) the next ordinary build reuses it too and clears the error.
+        await blobs.GetBlobClient(RepoIndexer.IndexBlob("arm64", "state.json"))
+            .UploadAsync(BinaryData.FromObjectAsJson(forced with { Error = "No space left on device" }, new JsonSerializerOptions(JsonSerializerDefaults.Web)), overwrite: true);
+        await BuildAsync(force: false);
+        var recovered = (await indexer.StateAsync("arm64"))!;
+        Assert.Null(recovered.Error);
+        Assert.True(recovered.BuiltAt > forced.BuiltAt);
+        Assert.Equal(state.Packages, recovered.Packages);
         Directory.Delete(src, true);
     }
 
