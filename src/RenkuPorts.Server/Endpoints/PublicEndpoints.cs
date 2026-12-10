@@ -34,7 +34,7 @@ public static class PublicEndpoints
         });
 
         // pkgman's repository index, built by RepoIndexer; 404 until the platform's first build.
-        foreach (var file in new[] { "repo", "repo.info", "repo.sha256" })
+        foreach (var file in new[] { "repo", "repo.info", "repo.sha256", "manifest" })
         {
             app.MapGet($"/repo/{{platform}}/{file}", async (string platform, AppDbContext db, BlobContainerClient blobs, TimeProvider time, HttpContext ctx) =>
             {

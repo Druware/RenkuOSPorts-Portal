@@ -241,7 +241,7 @@ public static partial class Cleanup
         foreach (var name in names)
             if (await DeleteIfUnreferencedAsync(db, blobs, name) is > 0 and var size) { count++; bytes += size; }
         // The index goes now, not at the next build: with the Haiku tools missing there is none, and the old repo must not stay served.
-        var other = logs.Select(BuildClientApi.LogBlob).Concat(new[] { "repo.sha256", "repo", "repo.info", "state.json" }.Select(f => RepoIndexer.IndexBlob(platform, f)));
+        var other = logs.Select(BuildClientApi.LogBlob).Concat(new[] { "repo.sha256", "repo", "repo.info", "manifest", "state.json" }.Select(f => RepoIndexer.IndexBlob(platform, f)));
         foreach (var name in other)
             if (await blobs.GetBlobClient(name).DeleteIfExistsAsync()) count++;
         return new(platform, jobs, builds, staged, packages, imports, count, bytes);

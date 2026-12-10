@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -135,7 +136,7 @@ public sealed class HaikuTools(string dir)
 }
 
 /// <summary>
-/// Builds the pkgman repository index (<c>repo</c>, <c>repo.info</c>, <c>repo.sha256</c>) of each platform into blob
+/// Builds the pkgman repository index (<c>repo</c>, <c>repo.info</c>, <c>repo.sha256</c>) and a <c>manifest</c> of each platform into blob
 /// <c>{platform}/index/</c>. A succeeded job marks its platform dirty; the platform is rebuilt once no new job succeeded for
 /// <c>RepoIndex:DebounceSeconds</c>. Every platform is checked once at startup (cheap when nothing changed). A lease on
 /// <c>{platform}/index/lock</c> keeps two instances from building the same platform at once.
@@ -280,7 +281,7 @@ public sealed class RepoIndexer(IServiceScopeFactory scopes, BlobContainerClient
             if (packages.Count == 0)
             {
                 // package_repo cannot write an empty repository; serve none (404) until a package qualifies.
-                foreach (var f in new[] { "repo.sha256", "repo", "repo.info" }) await blobs.GetBlobClient(IndexBlob(platform, f)).DeleteIfExistsAsync(cancellationToken: ct);
+                foreach (var f in new[] { "repo.sha256", "repo", "repo.info", "manifest" }) await blobs.GetBlobClient(IndexBlob(platform, f)).DeleteIfExistsAsync(cancellationToken: ct);
                 return new(null, repoInfo, inputs, [], excluded, null);
             }
 
@@ -298,16 +299,26 @@ public sealed class RepoIndexer(IServiceScopeFactory scopes, BlobContainerClient
 
             // repo before repo.sha256: a reader sees a mismatched pair only between these two uploads.
             var sha = Convert.ToHexStringLower(await SHA256.HashDataAsync(File.OpenRead(repo), ct));
+            var builtAt = DateTime.UtcNow;
             await Upload(IndexBlob(platform, "repo.info"), BinaryData.FromString(repoInfo), "text/plain; charset=utf-8", ct);
             await Upload(IndexBlob(platform, "repo"), BinaryData.FromBytes(await File.ReadAllBytesAsync(repo, ct)), "application/octet-stream", ct);
+            await Upload(IndexBlob(platform, "manifest"), BinaryData.FromString(Manifest(sha, builtAt, packages)), "text/plain; charset=utf-8", ct);
             await Upload(IndexBlob(platform, "repo.sha256"), BinaryData.FromString(sha + "\n"), "text/plain", ct);
-            return new(DateTime.UtcNow, repoInfo, inputs, packages, excluded, null);
+            return new(builtAt, repoInfo, inputs, packages, excluded, null);
         }
         finally
         {
             Directory.Delete(work, true);
         }
     }
+
+    /// <summary>
+    /// The <c>manifest</c> text: a <c># repo-sha256 {hash} built {time}</c> header, then <c>{sha256}  {fileName}</c> per
+    /// indexed package (sha256sum -c format) sorted by file name, so a plain-HTTP mirror can fetch only what changed.
+    /// </summary>
+    public static string Manifest(string repoSha256, DateTime builtAt, IEnumerable<IndexCandidate> packages) =>
+        $"# repo-sha256 {repoSha256} built {builtAt.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture)}\n" +
+        string.Concat(packages.OrderBy(p => p.FileName, StringComparer.Ordinal).Select(p => $"{p.Sha256}  {p.FileName}\n"));
 
     /// <summary>The repo.info text for a platform, from the <c>RepoIndex</c> settings.</summary>
     public string RepoInfo(string platform)

@@ -49,6 +49,16 @@ public class RepoIndexTests
     }
 
     [Fact]
+    public void Manifest_has_a_header_then_one_sha256sum_line_per_package_by_file_name()
+    {
+        var built = new DateTime(2026, 12, 9, 14, 3, 0, DateTimeKind.Utc);
+        Assert.Equal($"# repo-sha256 {new string('f', 64)} built 2026-12-09T14:03:00Z\n" +
+            $"{new string('b', 64)}  Zed-1-1-arm64.hpkg\n{new string('a', 64)}  bar-1-1-arm64.hpkg\n{new string('a', 64)}  foo-1-1-arm64.hpkg\n",
+            RepoIndexer.Manifest(new string('f', 64), built, [C("foo-1-1-arm64.hpkg"), C("bar-1-1-arm64.hpkg"), new("Zed-1-1-arm64.hpkg", new string('b', 64), "")]));
+        Assert.Equal($"# repo-sha256 abc built 2026-12-09T14:03:00Z\n", RepoIndexer.Manifest("abc", built, []));
+    }
+
+    [Fact]
     public void Log_escape_sequences_are_stripped()
     {
         Assert.Equal("Building zlib done\nok ",
