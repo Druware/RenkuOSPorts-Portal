@@ -157,7 +157,7 @@ public sealed class RepoIndexer(IServiceScopeFactory scopes, BlobContainerClient
     public void MarkDirty(string platform) =>
         _dirty.AddOrUpdate(platform, _ => (DateTime.UtcNow + _debounce, false), (_, d) => (DateTime.UtcNow + _debounce, d.Force));
 
-    /// <summary>Schedules a full rebuild (every package fetched and checked again) right away.</summary>
+    /// <summary>Schedules a rebuild right away, even if nothing changed; packages already indexed are kept, not fetched again.</summary>
     public void RequestReindex(string platform) => _dirty[platform] = (DateTime.UtcNow, true);
 
     /// <summary>The stored state of a platform's index, or null before its first build.</summary>
@@ -201,7 +201,10 @@ public sealed class RepoIndexer(IServiceScopeFactory scopes, BlobContainerClient
     public static Task<List<IndexCandidate>> CandidatesAsync(AppDbContext db, string platform, CancellationToken ct = default) =>
         PublicEndpoints.Published(db).Where(p => p.Platform == platform).Select(p => new IndexCandidate(p.FileName, p.Sha256, p.BlobName)).ToListAsync(ct);
 
-    /// <summary>Rebuilds one platform's index if its inputs changed (always with <paramref name="force"/>). False if another instance holds the lock.</summary>
+    /// <summary>
+    /// Rebuilds one platform's index if its inputs changed or the last build failed; <paramref name="force"/> rebuilds even when
+    /// unchanged, reusing the previous build's packages. False if another instance holds the lock.
+    /// </summary>
     public async Task<bool> BuildAsync(string platform, bool force, CancellationToken ct)
     {
         List<IndexCandidate> published;
@@ -225,7 +228,8 @@ public sealed class RepoIndexer(IServiceScopeFactory scopes, BlobContainerClient
             var repoInfo = RepoInfo(platform);
             if (!force && prev is { Error: null } && prev.RepoInfo == repoInfo && prev.Inputs.SequenceEqual(inputs)) return true;
 
-            var reuse = !force && prev is { Error: null, BuiltAt: not null } && prev.RepoInfo == repoInfo;
+            // Even when forced or after an error: prev.Packages still describe the last good index, and downloading every package does not fit in temp space.
+            var reuse = prev is { BuiltAt: not null } && prev.RepoInfo == repoInfo;
             RepoIndexState state;
             try { state = await BuildLockedAsync(platform, selected, rejected, inputs, repoInfo, reuse ? prev : null, ct); }
             catch (Exception e) when (reuse && !ct.IsCancellationRequested)
