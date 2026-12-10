@@ -58,6 +58,7 @@ All settings in this section are app settings on the single app. The app reads c
 | `Database:MigrateOnStartup` | `Database__MigrateOnStartup` | Plain setting, default true; `false` when migrations are applied by the pipeline |
 | `Jobs:LeaseHours` | `Jobs__LeaseHours` | Plain setting, optional, default 72 |
 | `RepoIndex:PublicBaseUrl` | `RepoIndex__PublicBaseUrl` | Plain setting, `https://<APP>.azurewebsites.net` or the custom domain (the app's public host); it is the base URL in each platform's `repo.info`, so pkgman fetches from it. Other `RepoIndex` keys are optional (see the README) |
+| `RepoIndex:BatchBytes` | `RepoIndex__BatchBytes` | Plain setting, optional, default 2147483648 (2 GiB); downloaded package bytes fed to `package_repo` per run while building an index, so peak temp space is about this plus one package however large the platform |
 | `Seed:AdminEmail` | `Seed__AdminEmail` | Plain setting |
 | `Seed:AdminPassword` | `Seed__AdminPassword` | Key Vault secret; read only when the admin account does not exist yet, so it can be removed after first start |
 

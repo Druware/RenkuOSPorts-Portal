@@ -149,6 +149,8 @@ public sealed class RepoIndexer(IServiceScopeFactory scopes, BlobContainerClient
     public string DisabledReason => $"Repository indexing is disabled: package_repo and package not found in {Tools.Dir} (RepoIndex:ToolsPath).";
 
     private readonly TimeSpan _debounce = TimeSpan.FromSeconds(cfg.GetValue("RepoIndex:DebounceSeconds", 60));
+    /// <summary>Downloaded package bytes that trigger a package_repo run, bounding a build's temp space to about this plus one package.</summary>
+    private readonly long _batchBytes = cfg.GetValue("RepoIndex:BatchBytes", 2L << 30);
     private readonly ConcurrentDictionary<string, (DateTime Due, bool Force)> _dirty = new();
 
     public static string IndexBlob(string platform, string file) => $"{platform}/index/{file}";
@@ -228,7 +230,7 @@ public sealed class RepoIndexer(IServiceScopeFactory scopes, BlobContainerClient
             var repoInfo = RepoInfo(platform);
             if (!force && prev is { Error: null } && prev.RepoInfo == repoInfo && prev.Inputs.SequenceEqual(inputs)) return true;
 
-            // Even when forced or after an error: prev.Packages still describe the last good index, and downloading every package does not fit in temp space.
+            // Even when forced or after an error: prev.Packages still describe the last good index, and reusing them saves downloading every package again.
             var reuse = prev is { BuiltAt: not null } && prev.RepoInfo == repoInfo;
             RepoIndexState state;
             try { state = await BuildLockedAsync(platform, selected, rejected, inputs, repoInfo, reuse ? prev : null, ct); }
@@ -255,7 +257,11 @@ public sealed class RepoIndexer(IServiceScopeFactory scopes, BlobContainerClient
         }
     }
 
-    /// <summary>Downloads the packages <paramref name="prev"/> does not already cover, checks them, runs package_repo and uploads the index.</summary>
+    /// <summary>
+    /// Downloads the packages <paramref name="prev"/> does not already cover, checks them, runs package_repo and uploads the index.
+    /// Packages are fed to package_repo in batches of about <c>RepoIndex:BatchBytes</c>, each batch updating the repo the previous
+    /// one wrote, and deleted once indexed, so temp space does not grow with the platform.
+    /// </summary>
     private async Task<RepoIndexState> BuildLockedAsync(string platform, List<IndexCandidate> selected, List<ExcludedPackage> rejected,
         List<string> inputs, string repoInfo, RepoIndexState? prev, CancellationToken ct)
     {
@@ -263,12 +269,37 @@ public sealed class RepoIndexer(IServiceScopeFactory scopes, BlobContainerClient
         try
         {
             var pkgDir = Directory.CreateDirectory(Path.Combine(work, "packages")).FullName;
-            var kept = new List<IndexCandidate>();
+            // All of them before any flush: each update -t must list every kept name, or it drops it.
+            var kept = selected.Where(p => prev?.Packages.Contains(p) == true).ToList();
             var added = new List<IndexCandidate>();
             var excluded = new List<ExcludedPackage>(rejected);
-            foreach (var p in selected)
+            var repo = Path.Combine(work, "repo");
+            await File.WriteAllTextAsync(Path.Combine(work, "repo.info"), repoInfo, ct);
+            var batch = new List<string>();
+            long batchBytes = 0;
+
+            // Indexes the batch's files on top of the repo so far (this build's last flush, else the stored index), then deletes them.
+            // shortcut: every flush rewrites the whole repo file (cheap next to the packages), upgrade if tiny batches make that dominate.
+            async Task Flush()
             {
-                if (prev?.Packages.Contains(p) == true) { kept.Add(p); continue; }
+                if (!File.Exists(repo) && prev is null) await Tools.CreateAsync(work, batch, ct);
+                else
+                {
+                    var oldRepo = Path.Combine(work, "old.repo");
+                    if (File.Exists(repo)) File.Move(repo, oldRepo, true);
+                    else await blobs.GetBlobClient(IndexBlob(platform, "repo")).DownloadToAsync(oldRepo, ct);
+                    var list = Path.Combine(work, "packages.list");
+                    // update -t drops names not listed: how deleted packages leave the index.
+                    await File.WriteAllLinesAsync(list, kept.Concat(added).Select(p => p.FileName), ct);
+                    await Tools.UpdateAsync(oldRepo, work, list, pkgDir, ct);
+                }
+                foreach (var f in batch) File.Delete(f);
+                batch.Clear();
+                batchBytes = 0;
+            }
+
+            foreach (var p in selected.Except(kept))
+            {
                 if (prev?.Excluded.FirstOrDefault(x => x.FileName == p.FileName && x.Sha256 == p.Sha256) is { } was) { excluded.Add(was); continue; }
                 var path = Path.Combine(pkgDir, p.FileName);
                 await blobs.GetBlobClient(p.BlobName).DownloadToAsync(path, ct);
@@ -277,7 +308,13 @@ public sealed class RepoIndexer(IServiceScopeFactory scopes, BlobContainerClient
                     File.Delete(path);
                     excluded.Add(new(p.FileName, p.Sha256, reason));
                 }
-                else added.Add(p);
+                else
+                {
+                    added.Add(p);
+                    batch.Add(path);
+                    batchBytes += new FileInfo(path).Length;
+                    if (batchBytes >= _batchBytes) await Flush();
+                }
             }
 
             var packages = kept.Concat(added).OrderBy(p => p.FileName, StringComparer.Ordinal).ToList();
@@ -289,17 +326,8 @@ public sealed class RepoIndexer(IServiceScopeFactory scopes, BlobContainerClient
                 return new(null, repoInfo, inputs, [], excluded, null);
             }
 
-            var repo = Path.Combine(work, "repo");
-            await File.WriteAllTextAsync(Path.Combine(work, "repo.info"), repoInfo, ct);
-            if (prev is not null)
-            {
-                var oldRepo = Path.Combine(work, "old.repo");
-                await blobs.GetBlobClient(IndexBlob(platform, "repo")).DownloadToAsync(oldRepo, ct);
-                var list = Path.Combine(work, "packages.list");
-                await File.WriteAllLinesAsync(list, kept.Concat(added).Select(p => p.FileName), ct);
-                await Tools.UpdateAsync(oldRepo, work, list, pkgDir, ct);
-            }
-            else await Tools.CreateAsync(work, added.Select(p => Path.Combine(pkgDir, p.FileName)), ct);
+            // An incremental build with nothing new still runs one update so removals take effect.
+            if (batch.Count > 0 || !File.Exists(repo)) await Flush();
 
             // repo before repo.sha256: a reader sees a mismatched pair only between these two uploads.
             var sha = Convert.ToHexStringLower(await SHA256.HashDataAsync(File.OpenRead(repo), ct));
