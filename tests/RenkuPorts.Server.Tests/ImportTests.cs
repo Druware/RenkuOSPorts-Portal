@@ -5,7 +5,9 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Azure.Storage.Blobs;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using RenkuPorts.Server.Services;
 
 namespace RenkuPorts.Server.Tests;
@@ -117,9 +119,9 @@ public partial class ApiTests
 
         // The regenerated index lists the imported packages.
         var indexer = app.Services.GetRequiredService<RepoIndexer>();
-        async Task BuildAsync(bool force)
+        async Task BuildAsync(bool force, RepoIndexer? by = null)
         {
-            for (var i = 0; !await indexer.BuildAsync("arm64", force, default); i++)
+            for (var i = 0; !await (by ?? indexer).BuildAsync("arm64", force, default); i++)
             {
                 Assert.True(i < 50, "index lock never became free");
                 await Task.Delay(200);
@@ -161,6 +163,42 @@ public partial class ApiTests
         Assert.Null(recovered.Error);
         Assert.True(recovered.BuiltAt > forced.BuiltAt);
         Assert.Equal(state.Packages, recovered.Packages);
+
+        // With RepoIndex:BatchBytes 1 every package is its own package_repo run. A full build (no state): create, then update -t.
+        var cfg = new ConfigurationBuilder().AddConfiguration(app.Services.GetRequiredService<IConfiguration>())
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["RepoIndex:BatchBytes"] = "1" }).Build();
+        var batched = new RepoIndexer(app.Services.GetRequiredService<IServiceScopeFactory>(), blobs, cfg, NullLogger<RepoIndexer>.Instance);
+        await blobs.GetBlobClient(state.Packages.Single(p => p.FileName == real[0]).BlobName).UploadAsync(Path.Combine(pkgs, real[0]));
+        await blobs.GetBlobClient(RepoIndexer.IndexBlob("arm64", "state.json")).DeleteAsync();
+        await BuildAsync(force: false, batched);
+        var full = (await indexer.StateAsync("arm64"))!;
+        Assert.Null(full.Error);
+        Assert.Equal(state.Packages, full.Packages);
+        File.WriteAllBytes(repo, await anon.GetByteArrayAsync("/repo/arm64/repo"));
+        Assert.Equal(real[..2].Order(), (await tools.ListAsync(repo, default)).Order());
+
+        // An incremental build with two new packages (the repaired real[2], and real[0] forgotten by the state) runs two update -t
+        // steps, the first on the stored index. real[1]'s blob is gone, so a fallback to a full build would fail.
+        File.Copy(Path.Combine(HaikuToolsFactAttribute.HpkgDir!, real[2]), corrupt, true);
+        Assert.Equal(1, (await ImportAsync(admin, server.Url, "arm64", dryRun: false)).Imported);
+        await blobs.GetBlobClient(full.Packages.Single(p => p.FileName == real[1]).BlobName).DeleteAsync();
+        await blobs.GetBlobClient(RepoIndexer.IndexBlob("arm64", "state.json")).UploadAsync(BinaryData.FromObjectAsJson(
+            full with { Packages = full.Packages.Where(p => p.FileName != real[0]).ToList() }, new JsonSerializerOptions(JsonSerializerDefaults.Web)), overwrite: true);
+        await BuildAsync(force: false, batched);
+        var incremental = (await indexer.StateAsync("arm64"))!;
+        Assert.Null(incremental.Error);
+        Assert.Equal(real.Order(StringComparer.Ordinal), incremental.Packages.Select(p => p.FileName));
+        File.WriteAllBytes(repo, await anon.GetByteArrayAsync("/repo/arm64/repo"));
+        Assert.Equal(real.Order(), (await tools.ListAsync(repo, default)).Order());
+
+        // A deleted package drops out of a batched incremental build with nothing new (one update -t on the stored index).
+        Assert.Equal(HttpStatusCode.NoContent, (await admin.DeleteAsync($"/api/repo/arm64/packages/{real[0]}")).StatusCode);
+        await BuildAsync(force: false, batched);
+        var removed = (await indexer.StateAsync("arm64"))!;
+        Assert.Null(removed.Error);
+        Assert.Equal(real[1..].Order(StringComparer.Ordinal), removed.Packages.Select(p => p.FileName));
+        File.WriteAllBytes(repo, await anon.GetByteArrayAsync("/repo/arm64/repo"));
+        Assert.Equal(real[1..].Order(), (await tools.ListAsync(repo, default)).Order());
         Directory.Delete(src, true);
     }
 
