@@ -17,7 +17,7 @@ export class ApiError extends Error {
  * Calls the backend API (same-origin cookie auth).
  * @param {string} path  Path below /api, e.g. "/platforms".
  * @param {{method?: string, body?: any, text?: boolean}} opts  `text` returns the body as a string.
- * @returns {Promise<any>} Parsed JSON, text, or null for 204. Throws ApiError on non-2xx; a 401 also clears the user.
+ * @returns {Promise<any>} Parsed JSON, text, or null for an empty body (202, 204). Throws ApiError on non-2xx; a 401 also clears the user.
  */
 export async function api(path, { method = 'GET', body, text = false } = {}) {
   const res = await fetch('/api' + path, {
@@ -37,8 +37,10 @@ export async function api(path, { method = 'GET', body, text = false } = {}) {
     } catch { /* body was not problem+json; keep the status line */ }
     throw new ApiError(res.status, message)
   }
-  if (res.status === 204) return null
-  return text ? res.text() : res.json()
+  if (text) return res.text()
+  // 202 Accepted (reindex, priority recompute, ...) and 204 carry no body; res.json() would throw on it.
+  const raw = await res.text()
+  return raw ? JSON.parse(raw) : null
 }
 
 export async function loadMe() {
