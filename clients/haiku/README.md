@@ -48,17 +48,41 @@ The buttons can also be pressed from a shell: `hey application/x-vnd.RenkuOS-Por
 
 1. Claims the job (`POST /api/client/jobs/next`).
 2. Updates the ports tree to the tip of the portal's branch (the job names no commit) and logs the commit it builds. With a `portsRepo` from `/api/client/me`: if the tree is not a git checkout it runs `git clone --depth 1 --branch <branch>` (a failed clone fails the job); otherwise `git remote set-url origin <url>`, `git fetch --depth 1 origin <branch>` and `git reset --hard FETCH_HEAD`, which discards local changes to tracked files (a failed update is logged and the tree is built as it is). It never runs `git clean`, so the built packages in `packages/` (untracked) are kept. Without a `portsRepo` it runs `git pull --ff-only` in a checkout, or builds a plain directory as it is. It warns if the job's recipe path is missing from the tree.
-3. Makes the server's package repository for the job's platform (`<server>/repo/<platform>`) a pkgman repository with `pkgman add-repo` if no repository has that URL, or runs `pkgman refresh` on it if one does, so dependencies already published are found; it leaves a repository of the same name with another URL alone, and kills a pkgman run after 2 minutes or 1 MB of output (with stdin at EOF its prompts loop forever), and any failure here is only a warning.
-4. Writes the HaikuPorter config if needed (see Settings) and runs `haikuporter --config=<config> -y --no-source-packages --get-dependencies -j<n> <port>-<version>` with output to `build.log` and the window. For reproducible builds it sets `PYTHONHASHSEED=0` and, in a git checkout, `SOURCE_DATE_EPOCH` to the tip commit's time (HaikuPorter 1.5.3-2 or later passes both into the recipe's build shell). Before and after the build it runs `haikuporter --config=<config> -c <port>-<version>`, which deletes the port's work directory (downloads are kept), so every build starts from a clean tree and finished builds do not fill the disk; a failed clean is only a warning.
-5. Collects the `*.hpkg` files HaikuPorter added to or rewrote in `packages/` during the run (the port's packages and any dependencies built with it; `*-source.hpkg` excluded). If HaikuPorter exited 0 but wrote nothing because the packages already existed, it takes `<port>-<version>-*` and `<port>_*-<version>-*` from `packages/`, as `client/scripts/build-stack-arm64.sh` does.
-6. Uploads each one as multipart (`sha256` and `buildDate` fields before the `file` part), streamed from disk with its SHA-256 computed by `sha256sum`.
-7. Completes the job with the last 5 MB of the log, or fails it with a summary (non-zero exit, no packages, upload error) and the log.
+3. If the ports tree pins a release for the platform, checks that this machine runs exactly that release; if not, gives the job back and pauses (see Pinned release). Without a pinned release it logs that and builds against the packages the machine has.
+4. Makes the server's package repository for the job's platform (`<server>/repo/<platform>`) a pkgman repository with `pkgman add-repo` if no repository has that URL, or runs `pkgman refresh` on it if one does, so dependencies already published are found; it leaves a repository of the same name with another URL alone, and kills a pkgman run after 2 minutes or 1 MB of output (with stdin at EOF its prompts loop forever), and any failure here is only a warning (but with a pinned release, a failing `pkgman list-repos` gives the job back and pauses).
+5. Writes the HaikuPorter config if needed (see Settings) and runs `haikuporter --config=<config> -y --no-source-packages --get-dependencies -j<n> <port>-<version>` with output to `build.log` and the window. For reproducible builds it sets `PYTHONHASHSEED=0` and, in a git checkout, `SOURCE_DATE_EPOCH` to the tip commit's time (HaikuPorter 1.5.3-2 or later passes both into the recipe's build shell). Before and after the build it runs `haikuporter --config=<config> -c <port>-<version>`, which deletes the port's work directory (downloads are kept), so every build starts from a clean tree and finished builds do not fill the disk; a failed clean is only a warning.
+6. With a pinned release, checks the system packages again. If they changed during the build, it deletes the packages the build wrote, fails the job with "system packages changed during the build: ...", uploads nothing and pauses.
+7. Collects the `*.hpkg` files HaikuPorter added to or rewrote in `packages/` during the run (the port's packages and any dependencies built with it; `*-source.hpkg` excluded). If HaikuPorter exited 0 but wrote nothing because the packages already existed, it takes `<port>-<version>-*` and `<port>_*-<version>-*` from `packages/`, as `client/scripts/build-stack-arm64.sh` does.
+8. Uploads each one as multipart (`sha256` and `buildDate` fields before the `file` part), streamed from disk with its SHA-256 computed by `sha256sum`.
+9. Completes the job with the last 5 MB of the log, or fails it with a summary (non-zero exit, no packages, upload error) and the log.
 
 Tokens are refreshed before their 12 h lifetime ends and on a 401 (the request is retried once), like the .NET client.
 
-## Testing without HaikuPorter
+## Pinned release
 
-A `build_command=<path>` line in the settings file (there is no field for it in the window) replaces HaikuPorter with `<path> <port> <version> <outdir>`, the .NET client's build command contract: the packages are taken from `<outdir>`, the environment has `RENKUPORTS_PLATFORM`, `RENKUPORTS_JOB_ID` and `RENKUPORTS_RECIPE_PATH`, and the git update is skipped. `client/scripts/mock-build.sh` works as such a command. `poll_seconds=<n>` (at least 5) changes the poll interval.
+A ports tree can pin the RenkuOS release that packages are built on, with a lock file per platform: `renkuos/baseline/<platform>.sha256`. The client then requires the running system to be that release, so that builds see one known set of system libraries and kernel. It never installs or changes the release itself. Before each build it checks:
+
+- every package listed in the lock file is in `/boot/system/packages` with the listed SHA-256 (other packages may be installed too);
+- the running kernel (`uname -v`) is the one of the listed `haiku` package, which catches an update that is installed but not booted;
+- no package repository other than the portal's is configured in pkgman, since it could upgrade system packages during a build.
+
+If a check fails, or pkgman cannot list the repositories, the job is not built: the client gives it back (`POST /api/client/jobs/{id}/release`) with the reason, which also appears under Recent results, and pauses until Start is pressed. Fix the cause first, because the server fails a job on its third release since it was queued. Restarting the application with "Start building when the application starts" set counts as pressing Start.
+
+While HaikuPorter runs, it finds a small `pkgman` wrapper first in its `PATH` (`<work directory>/bin/pkgman`, written for each build). Before it installs a dependency, the wrapper asks the real pkgman what would change and declines. If the plan would replace or remove a package of the pinned release, or cannot be read, nothing is installed and the job fails with a reason such as "expat>=2.11 would change pinned system packages: expat 2.8.2-1 to 2.11.0-1; rebuild it on the baseline". The machine is unchanged, so the client goes on to the next job.
+
+Start a builder for a pinned release with an empty ports tree: packages left in `packages/` by earlier builds are used as dependencies and may be uploaded.
+
+To make a machine match, install the release from its image and remove other repositories with `pkgman drop-repo <name>`. Install the listed packages the image does not install itself (on x86_64 the compiler and the `_devel` packages) from the copies kept beside the lock file. Do not take them from the release's repository tar: it holds the same versions packed separately, with other checksums. For the same reason do not update the machine with pkgman.
+
+`scripts/snapshot-release.sh <release> <commit> <platform> <outdir> <packages-dir>...` makes the lock file from the image's `system/packages` directory and a directory with the extra packages to pin, and keeps a copy of the packages beside it.
+
+## Testing
+
+`tests/baseline-test.sh` compiles the worker without its window and runs it against a stub server with fake `pkgman` and `haikuporter` commands. It covers the pinned release checks and the `pkgman` wrapper, and needs RenkuOS or Haiku with `haiku_devel`, `gcc`, `git` and `python3`.
+
+### Without HaikuPorter
+
+A `build_command=<path>` line in the settings file (there is no field for it in the window) replaces HaikuPorter with `<path> <port> <version> <outdir>`, the .NET client's build command contract: the packages are taken from `<outdir>`, the environment has `RENKUPORTS_PLATFORM`, `RENKUPORTS_JOB_ID` and `RENKUPORTS_RECIPE_PATH`, and the git update and the pinned release checks are skipped. `client/scripts/mock-build.sh` works as such a command. `poll_seconds=<n>` (at least 5) changes the poll interval.
 
 ## Design notes
 

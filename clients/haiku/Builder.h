@@ -15,6 +15,7 @@
 #include <Message.h>
 #include <Messenger.h>
 #include <String.h>
+#include <StringList.h>
 
 #define APP_SIGNATURE "application/x-vnd.RenkuOS-PortsBuilder"
 /** The package version (Haiku syntax, `~` marks a pre-release); keep it in step with app_version in Builder.rdef and the git tag. */
@@ -119,10 +120,12 @@ private:
 	static int32 _Main(void* self);
 	void _Loop();
 	void _ProcessJob(const BMessage& job);
-	bool _Fail(int64 jobId, const BString& summary, const BString& logPath);
+	bool _Report(int64 jobId, bool release, const BString& summary, const BString& logPath);
 	int _Run(const std::vector<BString>& argv, const std::vector<BString>& env,
 		BString* capture = nullptr, bool stoppable = true, bigtime_t timeout = 0, size_t outputLimit = 0);
-	void _UsePackageRepository(const BString& platform);
+	BString _CheckBaseline(const BString& lockPath);
+	BString _CheckBaselinePackages(const BString& lockPath);
+	bool _UsePackageRepository(const BString& platform, BStringList& others);
 	void _Flush();
 	void _Log(const char* format, ...);
 	void _State(const char* format, ...);
@@ -141,6 +144,11 @@ private:
 };
 
 
+extern const char* const kPkgmanGuard;
+BString BaselineField(const BString& lock, const char* key);
+BString BaselineKernel(const BString& lock);
+BString FailedFiles(const BString& output);
+BString FindRepository(const BString& listing, const BString& url, BStringList& others);
 BString JsonString(const char* text, size_t length);
 BString ReadLogTail(const char* path);
 
