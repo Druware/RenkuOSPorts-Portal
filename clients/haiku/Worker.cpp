@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/utsname.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -26,13 +27,13 @@
 #include <File.h>
 #include <Json.h>
 #include <OS.h>
-#include <StringList.h>
 
 //! How long a stopped build gets after SIGINT (HaikuPorter cleans up its chroot on it) before SIGKILL.
 static const bigtime_t kKillGrace = 60 * 1000000LL;
 //! pkgman loops forever printing its prompt when stdin is at EOF: its runs are killed after this time or output.
 static const bigtime_t kPkgmanTimeout = 120 * 1000000LL;
 static const size_t kPkgmanOutputLimit = 1024 * 1024;
+static const char* kSystemPackages = "/boot/system/packages";
 
 
 /** The multipart/form-data upload body: sha256 and buildDate fields, then the file, streamed from disk. */
@@ -233,6 +234,9 @@ Worker::_ProcessJob(const BMessage& job)
 	std::vector<BString> argv, clean;	//!< clean: HaikuPorter's -c, which removes the port's work directory
 	std::map<BString, time_t> before;
 	BString setupError;	//!< fails the job without running the build
+	BString baseline;	//!< the lock file of the pinned release, if the ports tree has one for the platform
+	BString refused = BString(dir) << "/refused";	//!< what the pkgman guard refused to install, one per line
+	bool release = false;	//!< setupError is about this machine, not the job: give the job back instead of failing it
 	if (fake) {
 		argv = {fSettings.buildCommand, port, version, outDir};
 	} else {
@@ -310,8 +314,40 @@ Worker::_ProcessJob(const BMessage& job)
 			else
 				setupError.SetToFormat("cannot write the HaikuPorter config %s", config.String());
 		}
-		if (setupError.IsEmpty())
-			_UsePackageRepository(platform);
+		if (setupError.IsEmpty()) {
+			baseline = BString(tree) << "/renkuos/baseline/" << platform << ".sha256";
+			if (access(baseline.String(), F_OK) != 0) {
+				baseline = "";
+				_Log("no baseline is pinned for %s; building against this machine's packages", platform.String());
+			} else
+				setupError = _CheckBaseline(baseline);
+		}
+		if (setupError.IsEmpty()) {
+			BStringList others;
+			bool listed = _UsePackageRepository(platform, others);
+			if (!baseline.IsEmpty() && !listed)
+				setupError = "pkgman list-repos failed, so other package repositories cannot be ruled out. Fix this, "
+					"then press Start";
+			else if (!baseline.IsEmpty() && !others.IsEmpty())
+				setupError.SetToFormat("other package repositories are configured and could change the pinned system "
+					"packages: %s. Remove them with pkgman drop-repo, then press Start", others.Join(", ").String());
+		}
+		if (setupError.IsEmpty() && !baseline.IsEmpty()) {
+			BString bin = BString(fSettings.workDir) << "/bin", guard = BString(bin) << "/pkgman";
+			create_directory(bin.String(), 0755);
+			FILE* f = fopen(guard.String(), "w");
+			bool written = f != NULL && fputs(kPkgmanGuard, f) >= 0;
+			if (f != NULL && fclose(f) != 0)
+				written = false;
+			if (!written || chmod(guard.String(), 0755) != 0)
+				setupError.SetToFormat("cannot write %s", guard.String());
+			const char* path = getenv("PATH");
+			env.push_back(BString("RENKUPORTS_PATH=") << path);
+			env.push_back(BString("PATH=") << bin << ":" << path);
+			env.push_back(BString("RENKUPORTS_BASELINE=") << baseline);
+			env.push_back(BString("RENKUPORTS_REFUSED=") << refused);
+		}
+		release = !baseline.IsEmpty() && !setupError.IsEmpty();
 		before = list_hpkgs(packages);
 		// Fixed hash seed so Python builds are reproducible (frozenset order in .pyc files).
 		env.push_back("PYTHONHASHSEED=0");
@@ -342,6 +378,17 @@ Worker::_ProcessJob(const BMessage& job)
 		if (!file.EndsWith("-source.hpkg") && (old == before.end() || old->second != mtime))
 			files.push_back(BString(source) << "/" << file);
 	}
+	BString changed;
+	if (!baseline.IsEmpty() && !release)
+		changed = _CheckBaselinePackages(baseline);
+	if (!changed.IsEmpty()) {
+		// Otherwise a later job for this port would find them in packages/ and upload them.
+		for (const BString& file : files) {
+			_Log("deleting %s, built while the system packages changed", file.String());
+			unlink(file.String());
+		}
+		files.clear();
+	}
 	if (!fake && files.empty() && exitCode == 0) {
 		// HaikuPorter built nothing because the packages exist: take this port version's, as build-stack-arm64.sh does.
 		BString main = BString(port) << "-" << version << "-", sub = BString(port) << "_";
@@ -357,9 +404,14 @@ Worker::_ProcessJob(const BMessage& job)
 		summary = "client stopped";
 	else if (!setupError.IsEmpty())
 		summary = setupError;
-	else if (exitCode != 0)
+	else if (!changed.IsEmpty())
+		summary = BString("system packages changed during the build: ") << changed;
+	else if (exitCode != 0) {
 		summary.SetToFormat("build command exited with code %d", exitCode);
-	else if (files.empty())
+		BString refusals = ReadLogTail(refused).Trim();
+		if (!refusals.IsEmpty())	// the last one is the likely cause
+			summary << "; " << refusals.String() + refusals.FindLast('\n') + 1;
+	} else if (files.empty())
 		summary = "build produced no .hpkg";
 	for (size_t i = 0; summary.IsEmpty() && i < files.size(); i++) {
 		const BString& path = files[i];
@@ -423,10 +475,17 @@ Worker::_ProcessJob(const BMessage& job)
 			summary = BString("upload failed: ") << error;
 	}
 	if (!summary.IsEmpty()) {
-		_Fail(id, summary, logPath);
+		release = release && !fStop;
+		_Report(id, release, summary, logPath);
 		BMessage result(MSG_RESULT);
-		result.AddString("text", BString(name) << " (job " << id << "): failed: " << summary);
+		result.AddString("text", BString(name) << " (job " << id << (release ? "): given back: " : "): failed: ")
+			<< summary);
 		fTarget.SendMessage(&result, (BHandler*)NULL, 1000000);
+	}
+	if (release || !changed.IsEmpty()) {
+		// The next job would end the same way, and the server fails a job on its third release.
+		_Log("pausing: this machine is not the pinned release; press Start once that is fixed");
+		fPause = true;
 	}
 	close(fLogFd);
 	fLogFd = -1;
@@ -434,17 +493,21 @@ Worker::_ProcessJob(const BMessage& job)
 }
 
 
-/** Reports the failure. Runs after Stop too, so a stopped client does not leave its job claimed. */
+/**
+ * Fails the job, or with @p release gives it back to the queue. Runs after Stop too, so a stopped client does not
+ * leave its job claimed.
+ */
 bool
-Worker::_Fail(int64 jobId, const BString& summary, const BString& logPath)
+Worker::_Report(int64 jobId, bool release, const BString& summary, const BString& logPath)
 {
-	_Log("job %" B_PRId64 ": failed: %s", jobId, summary.String());
+	_Log("job %" B_PRId64 ": %s: %s", jobId, release ? "giving it back" : "failed", summary.String());
 	BString log = ReadLogTail(logPath), error;
-	BString json = BString("{\"summary\":") << JsonString(summary, summary.Length()) << ",\"log\":"
-		<< JsonString(log, log.Length()) << "}";
+	BString json = BString(release ? "{\"reason\":" : "{\"summary\":") << JsonString(summary, summary.Length())
+		<< ",\"log\":" << JsonString(log, log.Length()) << "}";
 	HttpResponse reply;
-	if (fApi.PostJson(BString("api/client/jobs/") << jobId << "/fail", json, reply, error) != B_OK) {
-		_Log("job %" B_PRId64 ": reporting the failure failed (%s); the job stays claimed until its lease expires",
+	BString path = BString("api/client/jobs/") << jobId << (release ? "/release" : "/fail");
+	if (fApi.PostJson(path, json, reply, error) != B_OK) {
+		_Log("job %" B_PRId64 ": reporting this failed (%s); the job stays claimed until its lease expires",
 			jobId, error.String());
 		return false;
 	}
@@ -453,11 +516,58 @@ Worker::_Fail(int64 jobId, const BString& summary, const BString& logPath)
 
 
 /**
+ * Checks that this machine runs the release pinned by @p lockPath: its packages are installed and its kernel is
+ * running, so builds see one known set of system libraries and kernel. Returns what differs and how to fix it, or
+ * an empty string.
+ */
+BString
+Worker::_CheckBaseline(const BString& lockPath)
+{
+	BString lock, problem;
+	if (_Run({"cat", "--", lockPath}, {}, &lock) != 0)
+		return problem.SetToFormat("cannot read the baseline %s", lockPath.String());
+	BString release = BaselineField(lock, "release"), kernel = BaselineKernel(lock);
+	problem = _CheckBaselinePackages(lockPath);
+	if (!problem.IsEmpty())
+		return BString("this machine is not the pinned release ") << release << ": " << problem
+			<< ". Install that release's packages, reboot, then press Start";
+
+	// An update that is installed but not booted has the right packages and the old kernel.
+	struct utsname system;
+	BString running(uname(&system) == 0 ? system.version : "");
+	if (running.FindFirst(" ") >= 0)
+		running.Truncate(running.FindFirst(" "));
+	if (kernel.IsEmpty() || running != kernel)
+		return problem.SetToFormat("the running kernel is %s, the pinned release %s has %s. Boot that release, then "
+			"press Start", running.String(), release.String(), kernel.IsEmpty() ? "none listed" : kernel.String());
+	_Log("baseline: release %s, commit %s", release.String(), BaselineField(lock, "commit").String());
+	return "";
+}
+
+
+/** Compares the installed system packages with the lock file; returns what differs, or an empty string. */
+BString
+Worker::_CheckBaselinePackages(const BString& lockPath)
+{
+	// Not stoppable: a Stop must not look like a difference. It takes a few seconds.
+	BString output;
+	if (_Run({"sh", "-c", "cd \"$1\" && exec sha256sum -c --quiet --strict -- \"$2\"", "sh", kSystemPackages, lockPath},
+			{"LC_ALL=C"}, &output, false) == 0)
+		return "";
+	BString failed = FailedFiles(output);
+	if (failed.IsEmpty())
+		return BString("sha256sum failed: ") << output.Trim();
+	return BString("missing or different in ") << kSystemPackages << ": " << failed;
+}
+
+
+/**
  * Makes the server's package repository for @p platform a pkgman repository and refreshes it, so
  * --get-dependencies finds the packages published so far. Failures are warnings: the build reports missing deps.
+ * @p others gets the names of all other repositories. Returns false if pkgman could not list them.
  */
-void
-Worker::_UsePackageRepository(const BString& platform)
+bool
+Worker::_UsePackageRepository(const BString& platform, BStringList& others)
 {
 	BString url(fSettings.server);
 	url.Trim();
@@ -465,29 +575,12 @@ Worker::_UsePackageRepository(const BString& platform)
 		url.Truncate(url.Length() - 1);
 	url << "/repo/" << platform;
 
-	// list-repos prints " [User] <name>" or "        <name>", then "\t\tbase-url:  <url>" and more tab-indented lines.
-	BString listing, name, ourName;
-	BStringList lines, names;
+	BString listing;
 	if (_Run({"pkgman", "list-repos"}, {}, &listing, true, kPkgmanTimeout, kPkgmanOutputLimit) != 0) {
 		_Log("warning: pkgman list-repos failed; package repository %s not checked", url.String());
-		return;
+		return false;
 	}
-	listing.Split("\n", true, lines);
-	for (int32 i = 0; i < lines.CountStrings() && ourName.IsEmpty(); i++) {
-		BString line = lines.StringAt(i);
-		if (line.StartsWith("\t\tbase-url:")) {
-			BString base = line.Remove(0, strlen("\t\tbase-url:")).Trim();
-			while (base.EndsWith("/"))
-				base.Truncate(base.Length() - 1);
-			if (base == url)
-				ourName = name;
-		} else if (!line.StartsWith("\t")) {
-			name = line.Trim();
-			if (name.StartsWith("[User]"))
-				name.Remove(0, strlen("[User]")).Trim();
-			names.Add(name);
-		}
-	}
+	BString ourName = FindRepository(listing, url, others);
 
 	if (ourName.IsEmpty()) {
 		// add-repo asks to overwrite (and spins on EOF) when a config named like repo.info's name exists.
@@ -496,7 +589,7 @@ Worker::_UsePackageRepository(const BString& platform)
 		if (fApi.Call("GET", BString("repo/") << platform << "/repo.info", reply, error) != B_OK) {
 			_Log("warning: cannot read %s/repo.info (%s); package repository not added", url.String(),
 				error.String());
-			return;
+			return true;
 		}
 		BStringList info;
 		reply.body.Split("\n", true, info);
@@ -507,16 +600,16 @@ Worker::_UsePackageRepository(const BString& platform)
 		}
 		if (repoName.IsEmpty()) {
 			_Log("warning: %s/repo.info names no repository; package repository not added", url.String());
-			return;
+			return true;
 		}
-		if (names.HasString(repoName)) {
+		if (others.HasString(repoName)) {
 			_Log("warning: a package repository named %s is configured with another URL; not adding %s",
 				repoName.String(), url.String());
-			return;
+			return true;
 		}
 		if (_Run({"pkgman", "add-repo", url}, {}, nullptr, true, kPkgmanTimeout, kPkgmanOutputLimit) != 0) {
 			_Log("warning: pkgman add-repo %s failed", url.String());
-			return;
+			return true;
 		}
 		_Log("added package repository %s (%s)", repoName.String(), url.String());
 	} else {
@@ -525,6 +618,7 @@ Worker::_UsePackageRepository(const BString& platform)
 		if (_Run({"pkgman", "refresh", ourName}, {}, nullptr, true, kPkgmanTimeout, kPkgmanOutputLimit) != 0)
 			_Log("warning: pkgman refresh %s failed; using its cached index", ourName.String());
 	}
+	return true;
 }
 
 
