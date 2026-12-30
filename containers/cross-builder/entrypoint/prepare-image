@@ -1,0 +1,52 @@
+#!/bin/bash
+# Image build step: turns the cross compiler and the verified snapshot in /opt/base into what HaikuPorter's cross mode expects.
+# Usage: prepare-image <arch>
+set -euo pipefail
+arch=$1
+tools=/tools/cross-tools-$arch
+triple=$(basename "$tools"/bin/*-gcc -gcc)
+version=$("$tools/bin/$triple-gcc" -dumpversion)
+
+# HaikuPorter points the compiler's sysroot at each build's own one. The compiler's runtime libraries and C++ headers must come from
+# there too: its own libgcc.a (built --disable-shared) hides libgcc_s, and its own c++config.h lacks most of what the target has.
+rm -rf "$tools/sysroot" "$tools/$triple"/lib/lib* "$tools/lib/gcc/$triple"/*/libgcc.a "$tools/$triple/include/c++"/*
+ln -s "$tools/sysroot/boot/system/develop/headers/c++" "$tools/$triple/include/c++/$version"
+
+# The compiler under every name a recipe may use, always through shims/compiler.
+for t in gcc g++ cpp; do mv "$tools/bin/$triple-$t" "$tools/bin/real-$t"; done
+rm "$tools/bin/$triple-c++"
+for t in gcc g++ cpp c++ cc; do ln -s /opt/shims/compiler "$tools/bin/$t"; ln -s /opt/shims/compiler "$tools/bin/$triple-$t"; done
+# Every other tool also under its native name (ar, ld, strip, ...).
+for t in "$tools/bin/$triple"-*; do
+	n=${t##*/"$triple"-}
+	[ -e "$tools/bin/$n" ] || ln -s "${t##*/}" "$tools/bin/$n"
+done
+ln -s /opt/shims/uname /opt/shims/meson "$tools/bin/"
+ln -s build-cc /opt/shims/build-c++
+
+case $arch in arm64) cpu=aarch64 ;; *) cpu=$arch ;; esac
+sed -i "s/@TRIPLE@/$triple/g; s/@ARCH@/$arch/g; s/@CPU@/$cpu/g; s/@GCC@/$version/g" /etc/cross-builder/* /opt/shims/compiler
+
+# One package with everything a sysroot always needs: --cross-devel-package takes a single file.
+sys=$(mktemp -d)
+for p in haiku haiku_devel gcc_syslibs gcc_syslibs_devel; do package extract -C "$sys" /opt/base/packages/$p-[0-9r]*.hpkg > /dev/null; done
+find "$sys" -mindepth 1 -maxdepth 1 ! -name lib ! -name develop -exec rm -rf {} +
+cat > "$sys/.PackageInfo" <<-EOF
+	name haiku_cross_devel_sysroot
+	version 1-1
+	architecture $arch
+	summary "Sysroot for cross builds"
+	description "Sysroot for cross builds"
+	packager "RenkuPorts cross builder <noreply@renkuos.org>"
+	vendor "Haiku Project"
+	licenses { "MIT" }
+	copyrights { "Haiku, Inc." }
+	provides { haiku_cross_devel_sysroot = 1 }
+EOF
+package create -q -1 -C "$sys" /opt/cross-devel.hpkg
+rm -rf "$sys"
+
+# Which package a library belongs to, for the catattr shim.
+for p in /opt/base/packages/*.hpkg; do
+	package list -p "$p" | sed -n "s|^\(lib/.*\)|\1\t${p##*/}|p"
+done > /opt/base-libs.tsv

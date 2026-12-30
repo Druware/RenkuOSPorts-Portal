@@ -1,0 +1,17 @@
+#!/bin/sh
+# uname as the target prints it, for makefiles and configure scripts that ask the system instead of the compiler.
+[ $# -gt 0 ] || set -- -s
+out=
+for f in $(echo "$*" | sed 's/--[a-z-]*/ & /g; s/-\([a-zA-Z]\)/\1/g'); do
+	case $f in
+		--kernel-name|--operating-system) f=s ;; --machine|--processor|--hardware-platform) f=m ;;
+		--kernel-release) f=r ;; --nodename) f=n ;; --kernel-version) f=v ;; --all) f=a ;;
+	esac
+	for c in $(echo "$f" | sed 's/./& /g'); do
+		case $c in
+			s|o) out="$out Haiku" ;; m|p|i) out="$out $XB_ARCH" ;; r) out="$out 1" ;; n) out="$out shredder" ;; v) out="$out hrev60072" ;;
+			a) out="$out Haiku shredder 1 hrev60072 $XB_ARCH $XB_ARCH Haiku" ;;
+		esac
+	done
+done
+echo "${out# }"

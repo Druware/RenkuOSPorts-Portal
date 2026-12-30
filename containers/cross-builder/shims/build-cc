@@ -1,0 +1,5 @@
+#!/bin/sh
+# The build host's own compiler (as build-cc and build-c++), for programs that run during the build. It would otherwise find the
+# target's as and ld, which are first in PATH.
+case $0 in *++) tool=g++ ;; *) tool=gcc ;; esac
+PATH=/usr/bin:/bin exec /usr/bin/$tool "$@"

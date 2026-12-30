@@ -1,0 +1,16 @@
+#!/bin/sh
+# The cross compiler, under every name recipes use (gcc, cc, g++, c++, cpp, with and without the target triple).
+# Makes its output match the native compiler's: libgcc_s is linked as natively (libgcc.specs; the native g++ implies
+# -shared-libgcc), and debug information and __FILE__ name the paths of HaikuPorter's chroot, where the C++ headers are the gcc
+# package's.
+tools=/tools/cross-tools-$XB_ARCH
+case $0 in
+	*g++|*c++) set -- -shared-libgcc "$@"; tool=g++ ;;
+	*cpp) tool=cpp ;;
+	*) tool=gcc ;;
+esac
+# GCC doesn't pass the first mapping on to the assembler, which writes the line table's directory.
+exec "$tools/bin/real-$tool" -specs=/etc/cross-builder/libgcc.specs \
+	"-ffile-prefix-map=$XB_WORKDIR=" "-Wa,--debug-prefix-map,$XB_WORKDIR=" \
+	"-ffile-prefix-map=$tools/sysroot=" "-ffile-prefix-map=$tools/lib=/boot/system/develop/tools/lib" \
+	"-ffile-prefix-map=$XB_WORKDIR/boot/cross-sysroot/$XB_ARCH/boot/system/develop/headers/c++=/boot/system/develop/tools/lib/gcc/@TRIPLE@/@GCC@/include/c++" "$@"

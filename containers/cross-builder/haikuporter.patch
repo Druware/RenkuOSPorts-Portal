@@ -1,0 +1,78 @@
+Five changes to stock HaikuPorter's cross mode, for building ordinary recipes with it:
+- BuildPlatform.py: the commands listed in $HAIKUPORTER_HOST_PROVIDES are provided by the build host, too.
+- BuildPlatform.py: no $installDestDir. Ordinary recipes don't use it; they install to /packages, which the entrypoint links to the sysroot.
+- DependencyResolver.py: fail when a recipe needs another command to build, instead of taking the target's package for it.
+- Port.py: complete REQUIRES with the versions of the system packages, as a native build does ("haiku" -> "haiku >= r1~...").
+- Utils.py: pass the variables named in $HAIKUPORTER_PASS_ENV on to the recipe's shell.
+
+diff --git a/HaikuPorter/BuildPlatform.py b/HaikuPorter/BuildPlatform.py
+index 27fa3a1..dd1d01d 100644
+--- a/HaikuPorter/BuildPlatform.py
++++ b/HaikuPorter/BuildPlatform.py
+@@ -333,6 +333,10 @@ class BuildPlatformUnix(BuildPlatform):
+ 			'cmd:' + targetMachineAsName + '_strip',
+ 			])
+ 
++		# Whatever else the build host has installed.
++		with open(os.environ['HAIKUPORTER_HOST_PROVIDES']) as hostProvides:
++			self.implicitBuildHostProvides |= set(hostProvides.read().split())
++
+ 		# TODO: We might instead want to support passing the package infos for
+ 		# the system packages to haikuporter, so we could get the actual
+ 		# provides.
+@@ -404,7 +408,8 @@ class BuildPlatformUnix(BuildPlatform):
+ 			]
+ 
+ 	def getInstallDestDir(self, workDir):
+-		return self.getCrossSysrootDirectory(workDir)
++		# /packages leads into the sysroot.
++		return None
+ 
+ 	def getImplicitProvides(self, forBuildHost):
+ 		if forBuildHost:
+diff --git a/HaikuPorter/DependencyResolver.py b/HaikuPorter/DependencyResolver.py
+index 5546cbe..6df41bc 100644
+--- a/HaikuPorter/DependencyResolver.py
++++ b/HaikuPorter/DependencyResolver.py
+@@ -224,6 +224,13 @@ class DependencyResolver(object):
+ 		if isImplicit and not getOption('createSourcePackagesForBootstrap'):
+ 			return
+ 
++		# A target package can't provide a command that has to run on the build
++		# host.
++		if (forBuildhost and not parent.isBuildhostPackage
++			and requires.name.startswith('cmd:')):
++			raise RestartDependencyResolutionException(parent,
++				'the build host has no "%s"' % requires)
++
+ 		# if a prerequires type is requested, priorize any hpkg fitting the
+ 		# version requirements, and not the latest recipe.
+ 		isPrerequiresType = typeString.endswith('-prerequires')
+diff --git a/HaikuPorter/Port.py b/HaikuPorter/Port.py
+index bc090dd..0cdc4b0 100644
+--- a/HaikuPorter/Port.py
++++ b/HaikuPorter/Port.py
+@@ -806,8 +806,7 @@ class Port(object):
+ 				= self._getPackagesPrerequiredForBuild(packagesPath)
+ 			self.requiresUpdater \
+ 				= RequiresUpdater(self.packages, requiredPackages)
+-			if (not Configuration.isCrossBuildRepository()
+-				and not getOption('noSystemPackages')):
++			if not getOption('noSystemPackages'):
+ 				self.requiresUpdater.addPackages(
+ 					buildPlatform.findDirectory('B_SYSTEM_PACKAGES_DIRECTORY'))
+ 		self.policy.setPort(self, requiredPackages)
+diff --git a/HaikuPorter/Utils.py b/HaikuPorter/Utils.py
+index 830e79b..dcdd43d 100644
+--- a/HaikuPorter/Utils.py
++++ b/HaikuPorter/Utils.py
+@@ -313,7 +313,8 @@ def filteredEnvironment():
+ 		'TERM': 'xterm',
+ 	}
+ 
+-	for key in ['LIBRARY_PATH', 'PATH']:
++	for key in (['LIBRARY_PATH', 'PATH']
++			+ os.environ.get('HAIKUPORTER_PASS_ENV', '').split()):
+ 		if key in os.environ:
+ 			env[key] = os.environ[key]
+ 
