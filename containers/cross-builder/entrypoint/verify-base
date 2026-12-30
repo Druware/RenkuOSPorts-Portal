@@ -1,0 +1,13 @@
+#!/bin/bash
+# Checks a release snapshot against its lock file: exactly the listed packages, with the listed SHA-256 sums.
+# Usage: verify-base <snapshot dir> <arch>   Exit 5 on any difference.
+set -uo pipefail
+dir=$1 lock=$1/$2.sha256
+die() { echo "error: base snapshot $dir: $*" >&2; exit 5; }
+[ -f "$lock" ] && [ -d "$dir/packages" ] || die "needs $2.sha256 and packages/"
+grep -qx "# platform $2" "$lock" || die "$lock is not for platform $2"
+sums=$(grep -v '^#' "$lock") && [ -n "$sums" ] || die "$lock lists no packages"
+(cd "$dir/packages" && sha256sum -c --quiet --strict <<< "$sums") || die "a package does not match $lock"
+extra=$(comm -13 <(sed 's/^[0-9a-f]*  //' <<< "$sums" | sort) <(ls -A "$dir/packages" | sort))
+[ -z "$extra" ] || die "packages not in $lock: $extra"
+echo "base snapshot verified: $(sed -n 's/^# release //p' "$lock"), $(wc -l <<< "$sums") packages for $2"

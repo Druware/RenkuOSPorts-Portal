@@ -1,0 +1,113 @@
+#!/usr/bin/python3 -I
+"""pkgman as HaikuPorter's --get-dependencies calls it: pkgman install -y <requirement>
+
+Finds the newest package in the published repository that satisfies the requirement, downloads it (checked against the
+repository's SHA-256) and puts it with the other packages. HaikuPorter resolves that package's own requirements the same way.
+"""
+import hashlib
+import http.client
+import os
+import re
+import subprocess
+import sys
+import urllib.request
+from functools import cmp_to_key
+
+sys.path.append('/usr/lib/python3/dist-packages')
+from HaikuPorter.PackageInfo import Resolvable, ResolvableExpression
+from HaikuPorter.Utils import versionCompare
+
+WORK = os.environ['XB_WORK']
+INDEX = os.environ['XB_REPO_INDEX']
+URL = os.environ['XB_REPO_URL']
+CACHE = os.environ['XB_CACHE'] + '/packages'
+COMPARE = {'<': lambda c: c < 0, '<=': lambda c: c <= 0, '==': lambda c: c == 0, '!=': lambda c: c != 0,
+	'>=': lambda c: c >= 0, '>': lambda c: c > 0}
+
+
+def fail(message, code=None):
+	"""Exits; with a code, also tells the entrypoint that this is not the recipe's fault."""
+	if code:
+		with open(WORK + '/environment-error', 'w') as f:
+			f.write(f'{code} {message}')
+	sys.exit(message)
+
+
+def packages():
+	"""Yields a dict per package of the index, which is the output of package_repo list -v."""
+	package = None
+	with open(INDEX, encoding='utf-8') as f:
+		for line in f:
+			if line == 'package-attributes:\n':
+				if package:
+					yield package
+				package = {'provides': []}
+			elif package is not None and (m := re.match(r'\t(name|version|architecture|checksum|provides): (.*)', line)):
+				if m[1] == 'provides':
+					package['provides'].append(m[2])
+				else:
+					package[m[1]] = m[2]
+	if package:
+		yield package
+
+
+def satisfies(provides, wanted):
+	"""Whether a provides line satisfies the requirement, by the rules of HaikuPorter's ProvidesManager."""
+	provides = Resolvable(provides)
+	if provides.name != wanted.name:
+		return False
+	if not wanted.operator:
+		return True
+	return bool(provides.version) and COMPARE[wanted.operator](versionCompare(provides.version, wanted.version)) and not (
+		provides.compatibleVersion and versionCompare(provides.compatibleVersion, wanted.version) > 0)
+
+
+def sha256(path):
+	with open(path, 'rb') as f:
+		return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
+def fetch(package):
+	"""Returns the path of the verified package in the cache, downloading it if needed."""
+	name = f"{package['name']}-{package['version']}-{package['architecture']}.hpkg"
+	checksum = package.get('checksum', '')
+	if not re.fullmatch(r'[A-Za-z0-9._+~-]+', name) or not re.fullmatch(r'[0-9a-f]{64}', checksum):
+		fail(f'the repository has no usable entry for {name!r}', 5)
+	path = f'{CACHE}/{checksum}/{name}'
+	if not os.path.exists(path):
+		os.makedirs(os.path.dirname(path), exist_ok=True)
+		part = f'{path}.{os.uname().nodename}'
+		try:
+			with urllib.request.urlopen(f'{URL}/packages/{name}', timeout=60) as r, open(part, 'wb') as f:
+				while block := r.read(1 << 20):
+					f.write(block)
+		except (OSError, http.client.HTTPException) as e:
+			fail(f'cannot download {URL}/packages/{name}: {e}', 3)
+		os.rename(part, path)
+	with open(path, 'rb') as f:
+		if f.read(4) != b'hpkg':
+			os.remove(path)
+			fail(f'{URL}/packages/{name} is not a package', 5)
+	if sha256(path) != checksum:
+		os.remove(path)
+		fail(f'SHA-256 mismatch for {name}', 5)
+	return path
+
+
+if len(sys.argv) != 4 or sys.argv[1:3] != ['install', '-y']:
+	sys.exit('usage: pkgman install -y <requirement>')
+wanted = ResolvableExpression(sys.argv[3])
+found = [p for p in packages() if any(satisfies(line, wanted) for line in p['provides'])]
+if not found:
+	fail(f'no package in {URL} provides {sys.argv[3]}')
+path = fetch(max(found, key=cmp_to_key(lambda a, b: versionCompare(a['version'], b['version']))))
+name = os.path.basename(path)
+# shortcut: a snapshot package of the same name but another version stays, so a sysroot can get both; replace it here if that ever
+# breaks a build.
+if not os.path.lexists(f'{WORK}/packages/{name}'):
+	os.symlink(path, f'{WORK}/packages/{name}')
+	with open(WORK + '/libs.tsv', 'a') as f:
+		for entry in subprocess.check_output(['package', 'list', '-p', path], text=True).splitlines():
+			if entry.startswith('lib/'):
+				f.write(f'{entry}\t{name}\n')
+print(f'{URL}/packages/{name}')

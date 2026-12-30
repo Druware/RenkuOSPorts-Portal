@@ -1,0 +1,21 @@
+# Ports proven to build in the cross builder for arm64: name here only what was built (README.md, "Add a port").
+# Use as the client's PortsFile. Comment: version built on 2026-12-30, build system.
+expat        # 2.11.0, autotools
+flac         # 1.5.0, CMake
+freetype     # 2.14.3, Meson
+fribidi      # 1.0.18, Meson
+giflib       # 6.1.3, make
+jsoncpp      # 1.9.5, Meson
+libiconv     # 1.19.1, autotools
+libogg       # 1.3.6, autotools
+libpcre2     # 10.45, autotools
+libpng16     # 1.6.59, autotools
+libvorbis    # 1.3.7, autotools
+libwebp      # 1.6.0, CMake
+lz4          # 1.9.4, make
+snappy       # 1.2.2, CMake
+sqlite       # 3.54.1.0, own configure
+xz_utils     # 5.8.5, autotools
+zlib         # 1.3.2, own configure
+zlib_ng      # 2.2.2, CMake
+zstd         # 1.5.7, make

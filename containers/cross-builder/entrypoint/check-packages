@@ -1,0 +1,84 @@
+#!/usr/bin/python3 -I
+"""Refuses packages that are not clean cross-build output.
+
+Usage: check-packages <arch> <hpkg>...
+Exit 1 if a package is for another architecture, holds an ELF file for another machine or for the build host (also inside static
+libraries), or names a path of the build host in a file other builds read (.pc, .cmake, .la, *-config) or in an ELF RPATH/RUNPATH.
+Exit 3 if a package cannot be read, for example because the disk is full.
+"""
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+MACHINES = {'arm64': 183, 'x86_64': 62}
+# The work directory, the cross compiler with its shims, HaikuPorter's cross-tools link and sysroot.
+HOST_PATHS = re.compile(rb'/work/[^\s"\';:]*|/tools/cross-tools[^\s"\';:]*|/opt/shims[^\s"\';:]*|[^\s"\';:]*cross[-_](?:sysroot|tools)[^\s"\';:]*')
+# The build host can be the target's machine, too: its compiler signs every object, and its programs need glibc.
+HOST_COMPILER = b'GCC: (Debian '
+HOST_LIBRARY = re.compile(rb'\(NEEDED\).*\[(?:libc\.so\.6|ld-linux.*)\]|interpreter: .*/ld-linux.*\]')
+CONFIG_FILE = re.compile(r'\.(pc|cmake|la)$|-config$')
+
+
+def elf_machine(data):
+	"""The e_machine of an ELF header, None for other data. All our targets are little endian."""
+	return int.from_bytes(data[18:20], 'little') if data[:4] == b'\x7fELF' else None
+
+
+def elf_machines(data):
+	"""The machines of an ELF file or of the members of a static library."""
+	if not data.startswith(b'!<arch>\n'):
+		return {elf_machine(data)} - {None}
+	machines, offset = set(), 8
+	while offset + 60 <= len(data):
+		machines.add(elf_machine(data[offset + 60:offset + 80]))
+		offset += 60 + int(data[offset + 48:offset + 58])
+		offset += offset % 2
+	return machines - {None}
+
+
+def check_file(path, machine):
+	"""Yields what is wrong with one extracted file."""
+	with open(path, 'rb') as f:
+		data = f.read()
+	machines = elf_machines(data)
+	if machines - {machine}:
+		yield f'ELF machine {sorted(machines - {machine})}, not {machine}'
+	if machines and HOST_COMPILER in data:
+		yield 'compiled for the build host'
+	if data.startswith(b'\x7fELF'):
+		dynamic = subprocess.run(['readelf', '-dlW', path], capture_output=True).stdout
+		if HOST_LIBRARY.search(dynamic):
+			yield 'linked for the build host'
+		data = b'\n'.join(line for line in dynamic.splitlines() if b'(RPATH)' in line or b'(RUNPATH)' in line)
+	elif not CONFIG_FILE.search(os.path.basename(path)):
+		return
+	for found in sorted(set(HOST_PATHS.findall(data))):
+		yield f'build host path {found.decode(errors="replace")}'
+
+
+def check_package(hpkg, arch):
+	"""Yields what is wrong with one package."""
+	info = subprocess.check_output(['package', 'list', '-i', hpkg], text=True)
+	package_arch = re.search(r'^\tarchitecture: (.*)', info, re.M)[1]
+	if package_arch not in (arch, 'any'):
+		yield f'package architecture {package_arch}, not {arch}'
+	with tempfile.TemporaryDirectory() as root:
+		subprocess.check_output(['package', 'extract', '-C', root, hpkg])
+		for directory, _, files in os.walk(root):
+			for path in (os.path.join(directory, name) for name in files):
+				if os.path.isfile(path) and not os.path.islink(path):
+					for problem in check_file(path, MACHINES[arch]):
+						yield f'{os.path.relpath(path, root)}: {problem}'
+
+
+arch, hpkgs = sys.argv[1], sys.argv[2:]
+try:
+	problems = [f'{os.path.basename(hpkg)}: {problem}' for hpkg in hpkgs for problem in check_package(hpkg, arch)]
+except (OSError, subprocess.CalledProcessError) as e:
+	print('cannot check the packages:', e, file=sys.stderr)
+	sys.exit(3)
+for problem in problems:
+	print('refused:', problem, file=sys.stderr)
+sys.exit(1 if problems else 0)

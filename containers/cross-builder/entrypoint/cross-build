@@ -1,0 +1,132 @@
+#!/bin/bash
+# Container entrypoint: cross-compiles one port and copies its packages to <outdir>. Usage and environment: ../README.md.
+# Usage: cross-build <port> <version> <outdir>
+# Exit: 0 built, 1 build failed or its packages were refused, 2 usage, 3 environment (network, ports tree, disk, memory), 5 bad
+# snapshot, repository index or package. 1 blocks the port, so it must never come from trouble that isn't the recipe's.
+set -uo pipefail
+
+log() { echo "[cross] $*"; }
+die() { local code=$1; shift; echo "[cross] error: $*" >&2; exit "$code"; }
+
+# --- arguments ---------------------------------------------------------------
+
+[ $# -eq 3 ] || die 2 "usage: cross-build <port> <version> <outdir>"
+port=$1 version=$2 out=$3
+arch=$XB_ARCH
+jobs=${RENKUPORTS_JOBS:-4}
+ports_url=${RENKUPORTS_PORTS_URL:-https://github.com/RenkuOS/RenkuOSPorts}
+ports_ref=${RENKUPORTS_PORTS_REF:-main}
+recipe=${RENKUPORTS_RECIPE_PATH:-}
+export XB_REPO_URL=${RENKUPORTS_REPO_URL:-https://ports.renkuos.org/repo/$arch}
+[[ $port =~ ^[A-Za-z0-9._+][A-Za-z0-9._+-]*$ ]] || die 2 "invalid port '$port'"
+[[ $version =~ ^[A-Za-z0-9._+~]+$ ]] || die 2 "invalid version '$version'"
+[[ $jobs =~ ^[1-9][0-9]*$ ]] || die 2 "RENKUPORTS_JOBS must be a positive integer, got '$jobs'"
+[[ ${RENKUPORTS_PLATFORM:-$arch} == "$arch" ]] || die 2 "this image builds for $arch, not for RENKUPORTS_PLATFORM=$RENKUPORTS_PLATFORM"
+[[ -z $recipe || $recipe =~ ^[A-Za-z0-9_][A-Za-z0-9._+-]*/[A-Za-z0-9_][A-Za-z0-9._+-]*/"$port-$version.recipe"$ ]] \
+	|| die 2 "RENKUPORTS_RECIPE_PATH '$recipe' is not <category>/<port>/$port-$version.recipe"
+[[ $XB_REPO_URL =~ ^https?://[^[:space:]]+$ ]] || die 2 "RENKUPORTS_REPO_URL must be an http(s) URL, got '$XB_REPO_URL'"
+[ -d "$out" ] && [ -w "$out" ] || die 2 "output directory '$out' is not a writable directory"
+[ -f /opt/cross-devel.hpkg ] || die 5 "this image has no base snapshot"
+log "job ${RENKUPORTS_JOB_ID:-none}: $port $version for $arch"
+
+# Not a volume: every container builds one port in a fresh directory. The cache volume holds only downloads.
+export XB_WORK=/work XB_CACHE=/cache
+mkdir -p $XB_WORK/packages $XB_CACHE/{index,packages,sources} || die 3 "cannot create the work and cache directories"
+
+# --- ports tree: a tree with only this recipe, marked as a cross-build tree -----
+
+git=$XB_CACHE/ports.git
+(
+	flock 9
+	[ -d "$git" ] || git init -q --bare "$git"
+	git -C "$git" fetch -q --depth 1 "$ports_url" "$ports_ref" && git -C "$git" rev-parse FETCH_HEAD > $XB_WORK/ports-commit
+) 9> $XB_CACHE/ports.lock || die 3 "cannot fetch $ports_url ($ports_ref)"
+commit=$(cat $XB_WORK/ports-commit)
+log "ports tree at commit $commit"
+[ -n "$recipe" ] || recipe=$(git -C "$git" ls-tree -r --name-only "$commit" | grep -E "^[^/]+/[^/]+/${port//./\\.}-${version//./\\.}\.recipe\$" | head -1)
+[ -n "$recipe" ] || die 1 "no recipe $port-$version.recipe in the ports tree"
+tree=$XB_WORK/tree dir=${recipe%/*}
+git -C "$git" cat-file -e "$commit:$recipe" 2> /dev/null || die 1 "the ports tree has no $recipe"
+mkdir "$tree" && git -C "$git" -c tar.umask=022 archive "$commit" FormatVersions "$dir" | tar -x -C "$tree" || die 3 "cannot extract the ports tree"
+touch "$tree/.cross"
+# Other versions would make HaikuPorter treat this one as obsolete.
+find "$tree/$dir" -name '*.recipe' ! -path "$tree/$recipe" -delete
+
+# --- dependencies: the snapshot, then the published repository ------------------
+
+# The portal answers a wrong path with its web page and status 200, so look at the content, too.
+index_sha256() { sha=$(curl -fsSL --retry 3 --max-time 60 "$XB_REPO_URL/repo.sha256") && [[ $sha =~ ^[0-9a-f]{64} ]]; }
+index_sha256 || die 3 "cannot read $XB_REPO_URL/repo.sha256"
+sha=${sha:0:64}
+export XB_REPO_INDEX=$XB_CACHE/index/$sha
+if [ ! -f "$XB_REPO_INDEX" ]; then
+	curl -fsSL --retry 3 -o $XB_WORK/repo "$XB_REPO_URL/repo" || die 3 "cannot download $XB_REPO_URL/repo"
+	[ "$(head -c 4 $XB_WORK/repo)" = hpkr ] || die 5 "$XB_REPO_URL/repo is not a package repository file"
+	sha256sum -c --quiet <<< "$sha  $XB_WORK/repo" || die 5 "SHA-256 mismatch for $XB_REPO_URL/repo"
+	package_repo list -v $XB_WORK/repo > $XB_WORK/index && cp $XB_WORK/index "$XB_REPO_INDEX.$HOSTNAME" && mv "$XB_REPO_INDEX.$HOSTNAME" "$XB_REPO_INDEX" \
+		|| die 5 "cannot read the package index of $XB_REPO_URL"
+fi
+ln -s /opt/base/packages/*.hpkg $XB_WORK/packages/
+cp /opt/base-libs.tsv $XB_WORK/libs.tsv
+
+# --- the sysroot, visible at the paths it has on Haiku ---------------------------
+
+# HaikuPorter extracts the dependencies into this sysroot. Recipes use the paths of HaikuPorter's chroot on Haiku (they install to
+# /packages/<port>/.self, read /boot/system and $portDir/additional-files, where $portDir is empty), so those lead into it.
+export XB_WORKDIR=$XB_WORK/$dir/work-$version
+sysroot=$XB_WORKDIR/boot/cross-sysroot/$arch
+mkdir -p /boot/system
+ln -s "$sysroot/packages" /packages
+ln -s "$XB_WORKDIR/sources" "$XB_WORKDIR/additional-files" /
+for d in add-ons apps bin data develop documentation lib preferences servers settings var; do ln -s "$sysroot/boot/system/$d" /boot/system/$d; done
+ln -s $XB_WORK/packages /boot/system/packages
+mkdir -p "$XB_WORK/$dir" "$XB_CACHE/sources/$dir" && ln -s "$XB_CACHE/sources/$dir" "$XB_WORK/$dir/download"
+mkdir $XB_WORK/mime && package extract -C $XB_WORK/mime /opt/base/packages/haiku-r*.hpkg data/mime_db > /dev/null || die 5 "cannot extract the MIME database"
+
+# --- build -----------------------------------------------------------------------
+
+cat > $XB_WORK/haikuports.conf <<-EOF
+	TREE_PATH="$tree"
+	OUTPUT_DIRECTORY="$XB_WORK"
+	PACKAGES_PATH="$XB_WORK/packages"
+	REPOSITORY_PATH="$XB_WORK/repository"
+	TARGET_ARCHITECTURE="$arch"
+	PACKAGER="RenkuPorts Cross Builder <noreply@renkuos.org>"
+EOF
+# What the recipe's shell gets besides PATH. Compilers for the build host have to be asked for by the *_FOR_BUILD names.
+export CONFIG_SITE=/etc/cross-builder/config.site CMAKE_TOOLCHAIN_FILE=/etc/cross-builder/toolchain.cmake \
+	CC_FOR_BUILD=/opt/shims/build-cc CXX_FOR_BUILD=/opt/shims/build-c++ BUILD_CC=/opt/shims/build-cc HOSTCC=/opt/shims/build-cc \
+	ACLOCAL_PATH=/boot/system/data/aclocal PKG_CONFIG_LIBDIR=/boot/system/develop/lib/pkgconfig:/boot/system/data/pkgconfig
+export HAIKUPORTER_PASS_ENV="XB_ARCH XB_WORK XB_WORKDIR CONFIG_SITE CMAKE_TOOLCHAIN_FILE CC_FOR_BUILD CXX_FOR_BUILD BUILD_CC HOSTCC ACLOCAL_PATH PKG_CONFIG_LIBDIR"
+export HAIKUPORTER_HOST_PROVIDES=/etc/cross-builder/host-provides PYTHONUNBUFFERED=1
+
+haikuporter --config=$XB_WORK/haikuports.conf -y --no-source-packages --no-git-repo --get-dependencies --no-package-obsoletion -j"$jobs" \
+	--cross-tools="/tools/cross-tools-$arch" --cross-devel-package=/opt/cross-devel.hpkg --system-packages-directory=/opt/base/packages \
+	--command-package=package --command-mimeset=/usr/local/bin/mimeset --system-mimedb=$XB_WORK/mime/data/mime_db \
+	--licenses=/opt/haiku/data/system/data/licenses "$port-$version" 2>&1 | tee $XB_WORK/build.log
+rc=${PIPESTATUS[0]}
+if [ -f $XB_WORK/environment-error ]; then read -r code message < $XB_WORK/environment-error; die "$code" "$message"; fi
+
+# HaikuPorter exits 1 for everything. Exits 3 if the log shows that the machine or the network failed.
+blame_environment() {
+	local log=$XB_WORK/build.log
+	grep -qE 'No space left on device|Cannot allocate memory|Killed signal terminated program|Error 137$' "$log" && die 3 "out of disk space or memory"
+	if grep -q 'Found SHA-256:' "$log"; then
+		rm -rf "${XB_CACHE:?}/sources/$dir" # or the next build would find the same file
+		die 3 "a source archive has the wrong SHA-256 (bad download, or the recipe is wrong)"
+	fi
+	# A source that every server says it doesn't have is the recipe's fault.
+	if grep -q 'Failed to fetch source from all known locations' "$log" \
+		&& [ "$(grep -c 'Unable to fetch source from' "$log")" -gt "$(grep -cE 'ERROR (404|410)' "$log")" ]; then die 3 "cannot download the sources"; fi
+	index_sha256 || die 3 "the network failed during the build"
+}
+[ $rc = 0 ] || { blame_environment; die 1 "haikuporter exited with $rc"; }
+
+# --- result ---------------------------------------------------------------------
+
+# Dependencies are links, so the regular files are what this build made.
+mapfile -t built < <(find $XB_WORK/packages -maxdepth 1 -type f -name '*.hpkg' ! -name '*_source-*' ! -name '*-source.hpkg' | sort)
+[ ${#built[@]} -gt 0 ] || die 1 "haikuporter succeeded but produced no package for $port-$version"
+check-packages "$arch" "${built[@]}" || die $? "the packages of $port-$version were refused, or could not be checked"
+cp "${built[@]}" "$out/" || die 3 "cannot copy the packages to $out"
+log "built ${built[*]##*/}"

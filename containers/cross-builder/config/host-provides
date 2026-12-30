@@ -1,0 +1,6 @@
+cmd:ar cmd:as cmd:autom4te cmd:autopoint cmd:autoupdate cmd:basename cmd:bison cmd:bunzip2 cmd:bzip2 cmd:c++ cmd:cc cmd:chmod cmd:cp cmd:cpio
+cmd:cut cmd:dd cmd:diff cmd:dirname cmd:egrep cmd:env cmd:expr cmd:fgrep cmd:file cmd:g++ cmd:gawk cmd:gettext cmd:gettextize cmd:gperf cmd:groff
+cmd:gzip cmd:head cmd:help2man cmd:install cmd:intltool_extract cmd:intltool_merge cmd:intltool_update cmd:intltoolize cmd:itstool cmd:ln cmd:ls
+cmd:meson cmd:mkdir cmd:mktemp cmd:msgfmt cmd:msgmerge cmd:mv cmd:nasm cmd:ninja cmd:patch cmd:pkg_config cmd:pkgconf cmd:pod2html cmd:pod2man
+cmd:pod2text cmd:rc cmd:realpath cmd:resattr cmd:rm cmd:sh cmd:size cmd:sort cmd:strings cmd:tail cmd:test cmd:touch cmd:tr cmd:unzip cmd:wc
+cmd:wget cmd:xgettext cmd:xsltproc cmd:xz cmd:yacc cmd:zip cmd:zstd cmd:curl cmd:collectcatkeys cmd:linkcatkeys cmd:addattr cmd:mimeset

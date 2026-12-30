@@ -1,0 +1,5 @@
+#!/bin/sh
+# catattr -d SYS:PACKAGE_FILE /boot/system/<path>: the package a library belongs to, which HaikuPorter's policy check asks for.
+# On Haiku packagefs answers that; here it is looked up in the list of all packages' libraries.
+[ "$1 $2" = "-d SYS:PACKAGE_FILE" ] || exit 1
+awk -F '\t' -v path="${3#/boot/system/}" '$1 == path { print $2; found = 1; exit } END { exit !found }' "$XB_WORK/libs.tsv"

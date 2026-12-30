@@ -1,0 +1,7 @@
+#!/bin/sh
+# meson with the cross file added when it sets up a build directory; unlike CMake it cannot take one from the environment.
+case $1 in
+	compile|configure|dist|env2mfile|help|init|install|introspect|rewrite|subprojects|test|wrap|--version|--help) exec /usr/bin/meson "$@" ;;
+	setup) shift ;;
+esac
+exec /usr/bin/meson setup --cross-file /etc/cross-builder/meson.ini "$@"
