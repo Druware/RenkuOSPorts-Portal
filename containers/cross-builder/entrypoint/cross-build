@@ -76,6 +76,7 @@ cp /opt/base-libs.tsv $XB_WORK/libs.tsv
 export XB_WORKDIR=$XB_WORK/$dir/work-$version
 sysroot=$XB_WORKDIR/boot/cross-sysroot/$arch
 mkdir -p /boot/system
+ln -s /boot/system /system # as on Haiku; some recipes and makefiles use the short path
 ln -s "$sysroot/packages" /packages
 ln -s "$XB_WORKDIR/sources" "$XB_WORKDIR/additional-files" /
 for d in add-ons apps bin data develop documentation lib preferences servers settings var; do ln -s "$sysroot/boot/system/$d" /boot/system/$d; done

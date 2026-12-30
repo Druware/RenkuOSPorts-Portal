@@ -14,19 +14,22 @@ mkdir -p "$3" && out=$(cd "$3" && pwd) || exit 3
 name=renkuports-cross-${RENKUPORTS_JOB_ID:-$$}
 
 # kill stops a docker run that has no container yet.
-trap 'kill $! 2> /dev/null; docker stop -t 5 "$name" > /dev/null 2>&1; wait; docker rm -f "$name" > /dev/null 2>&1; exit 75' INT TERM
-docker rm -f "$name" > /dev/null 2>&1 # left by a wrapper that was killed
+trap 'kill $! 2> /dev/null; docker stop -t 5 "$name" > /dev/null 2>&1; wait; docker rm -f -v "$name" > /dev/null 2>&1; exit 75' INT TERM
+docker rm -f -v "$name" > /dev/null 2>&1 # left by a wrapper that was killed
+# /out is no bind mount: Docker Desktop on macOS does not find <outdir> again after the client has deleted and recreated its parent.
 # In the background so the trap runs at once. The cache is a volume because macOS folders are not case-sensitive.
-docker run --init --pull never --name "$name" -v "${CROSS_BUILDER_CACHE:-renkuports-cross-cache}:/cache" --mount "type=bind,source=$out,target=/out" \
+docker run --init --pull never --name "$name" -v "${CROSS_BUILDER_CACHE:-renkuports-cross-cache}:/cache" -v /out \
 	-e RENKUPORTS_PLATFORM -e RENKUPORTS_JOB_ID -e RENKUPORTS_RECIPE_PATH -e RENKUPORTS_JOBS \
 	-e RENKUPORTS_PORTS_URL -e RENKUPORTS_PORTS_REF -e RENKUPORTS_REPO_URL \
 	"${CROSS_BUILDER_IMAGE:-renkuports-cross-builder:$platform}" "$1" "$2" /out &
 wait $!
 run=$?
 state=$(docker inspect -f '{{.State.Status}} {{.State.OOMKilled}} {{.State.ExitCode}}' "$name" 2> /dev/null)
-docker rm -f "$name" > /dev/null 2>&1
+[ "$state" != "exited false 0" ] || docker cp "$name:/out/." "$out" || state="copy failed"
+docker rm -f -v "$name" > /dev/null 2>&1
 
 case $state in
+	"copy failed") echo "cannot copy the packages from the build container to $out" >&2; exit 3 ;;
 	"exited false "[0135]) exit "${state##* }" ;;
 	"exited false 2") echo "the build container refused its arguments or settings, see its message above" >&2; exit 3 ;;
 	"exited false "130|"exited false "143) echo "the build container was stopped" >&2; exit 75 ;;
