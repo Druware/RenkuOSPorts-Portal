@@ -18,7 +18,7 @@ Outputs go to `../out/x86_64/` (gitignored). The jam tree and its downloads stay
 
 Why a provisioning boot: openssh's host keys are made by its post-install script on the first boot, after net_server has already tried to start `sshd -D`, so sshd only listens from the second boot on. Shipping an image that has booted once avoids that on every user's first job. It also installs libtool, the one build tool jam cannot add: its dependency `libtool_libltdl` is missing from the pinned package list. libtool then comes from the live HaikuPorts repository (2.6.2-1 at the time of writing), so that one package is not pinned.
 
-The provisioned guest knows one package repository, HaikuPorts x86_64 (`eu.hpkg.haiku-os.org`). The image's Renku system repository (`renkuos.freemyip.com`) is dropped, since `--get-dependencies` could otherwise replace the system packages built here, and so are the third-party repositories from `data/settings/package-repositories` (Spritz Depot). There is no RenkuOSPorts x86_64 repository yet. `pkgman drop-repo -y` is broken in this pkgman; `--yes` works.
+The provisioned guest knows one package repository, HaikuPorts x86_64 (`eu.hpkg.haiku-os.org`). The image's Renku system repository (`renkuos.freemyip.com`) is dropped, since `--get-dependencies` could otherwise replace the system packages built here, and so are the third-party repositories from `data/settings/package-repositories` (Spritz Depot). The RenkuOSPorts x86_64 repository is not in the image: the entrypoint adds it on the first job (`RENKUPORTS_REPO_URL`). `pkgman drop-repo -y` is broken in this pkgman; `--yes` works.
 
 Things found while making it work, all handled here or in the container:
 

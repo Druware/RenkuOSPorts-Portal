@@ -33,7 +33,7 @@ For a registry, push both tags and join them as the manifest list `renkuports-bu
 | `gc` | removes work overlays and images the manifest no longer names |
 | `qemu-argv <arch> <kvm\|tcg>` | testing aid: prints the QEMU command line, one argument per line |
 
-Environment variables, mounts and the per-job sequence are in sections A and B of the design. `RENKUPORTS_REPO_URL`, when set, must match `^https?://[A-Za-z0-9._~:/?#@!$&()*+,;=%-]+$` (exit 2 otherwise) and is added in the guest with `pkgman add-repo` unless `pkgman list-repos` already lists it.
+Environment variables, mounts and the per-job sequence are in sections A and B of the design. `RENKUPORTS_REPO_URL` defaults to `https://ports.renkuos.org/repo/<arch>`; when set, it must match `^https?://[A-Za-z0-9._~:/?#@!$&()*+,;=%-]+$` (exit 2 otherwise). It is added in the guest with `pkgman add-repo`, replacing a repository of the same name, unless `pkgman list-repos` already lists it; a failure is only a warning.
 
 The first `build` on a cache volume generates an ed25519 key pair at `/cache/ssh/id_ed25519` (mode 600); it stays with the volume, so two volumes have different keys. On every boot the entrypoint builds a small read-only FAT seed disk labelled `RENKUSEED` holding that public key as `authorized_keys` and attaches it as the second virtio disk.
 

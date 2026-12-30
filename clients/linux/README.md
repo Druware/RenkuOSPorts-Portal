@@ -17,7 +17,7 @@ Settings are `key=value` lines in `${XDG_CONFIG_HOME:-~/.config}/renkuports-buil
 
 | Key | Default | Meaning |
 |---|---|---|
-| `server`, `client_id`, `secret` | `http://localhost:8080/` | the portal and the client's credentials |
+| `server`, `client_id`, `secret` | `https://ports.renkuos.org/` | the portal and the client's credentials |
 | `docker_path` | `docker` | also looked up in `/usr/local/bin`, `/usr/bin`, `/snap/bin`, `~/.local/bin`, `~/bin` |
 | `image` | `ghcr.io/druware/renkuports-builder:<version>` | the builder image |
 | `kvm` | `auto` | `auto` passes `/dev/kvm` when it is usable, `on` always (pre-flight fails without it), `off` never |

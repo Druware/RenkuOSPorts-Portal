@@ -11,6 +11,7 @@ private func temporaryDirectory() throws -> URL {
 @Test func settingsRoundTripKeepsSecretOutOfTheFile() throws {
     let url = try temporaryDirectory().appendingPathComponent("settings")
     var settings = Settings()
+    #expect(settings.server == "https://ports.renkuos.org/")
     settings.server = "https://ports.example.org/"
     settings.clientId = "c1"
     settings.secret = "s3cret"

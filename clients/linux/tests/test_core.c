@@ -21,6 +21,7 @@ test_settings_round_trip(void)
 	char *dir = temp_dir(), *path = g_build_filename(dir, "sub", "settings", NULL);
 	Settings s, t;
 	settings_init(&s);
+	g_assert_cmpstr(s.server, ==, "https://ports.renkuos.org/");
 	g_assert_cmpstr(s.docker_path, ==, "docker");
 	g_assert_cmpstr(s.kvm, ==, "auto");
 	g_assert_cmpint(s.guest_mb, ==, 8192);

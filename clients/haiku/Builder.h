@@ -46,7 +46,7 @@ enum {
 
 /** Settings, stored as key=value lines in ~/config/settings/RenkuPortsBuilder (mode 0600: it holds the secret). */
 struct Settings {
-	BString server = "http://localhost:8080/";
+	BString server = "https://ports.renkuos.org/";
 	BString clientId;
 	BString secret;
 	BString treePath = "/boot/home/RenkuOSPorts";	//!< cloned from the server's portsRepo when missing; empty means this default

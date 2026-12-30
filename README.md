@@ -57,7 +57,7 @@ As a background service on this Mac, using the files in `client/`:
     dotnet publish src/RenkuPorts.Client -c Release -r osx-arm64 --self-contained \
       -p:PublishSingleFile=true -o ~/Library/Application\ Support/renkuports-client/bin
     cp client/appsettings.example.json ~/Library/Application\ Support/renkuports-client/appsettings.json
-    # edit appsettings.json: ClientId, Secret, and Server if not local
+    # edit appsettings.json: ClientId, Secret, and Server if not https://ports.renkuos.org/
     cp client/org.renkuos.ports-client.plist.example ~/Library/LaunchAgents/org.renkuos.ports-client.plist
     launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/org.renkuos.ports-client.plist
 

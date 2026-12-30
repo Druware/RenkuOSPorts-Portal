@@ -26,7 +26,7 @@ Settings are `key=value` lines in `~/Library/Application Support/RenkuPortsBuild
 
 | Key | Default | Meaning |
 |---|---|---|
-| `server`, `client_id` | `http://localhost:8080/`, empty | the portal and the client's id; give the final URL, redirects are not followed |
+| `server`, `client_id` | `https://ports.renkuos.org/`, empty | the portal and the client's id; give the final URL, redirects are not followed |
 | `docker_path` | `docker` | also looked up in `/usr/local/bin`, `/opt/homebrew/bin`, `/Applications/Docker.app/Contents/Resources/bin` and `~/.orbstack/bin` (apps do not get the shell's PATH) |
 | `image` | `ghcr.io/druware/renkuports-builder:<version>` | the builder image |
 | `kvm` | `auto` | `auto` never passes `/dev/kvm` on macOS (Docker Desktop's VM has none), `on` passes it (pre-flight fails without it), `off` forces TCG |

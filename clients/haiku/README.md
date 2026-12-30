@@ -21,7 +21,7 @@ It links `libbe`, `libbnetapi`, the static `libnetservices.a` (HTTP) and `libsha
 
 | Field | Meaning |
 |---|---|
-| Server URL | The portal, e.g. `https://ports.example.org/` (http works for a local test server). Redirects are not followed, so give the final URL. |
+| Server URL | The portal, default `https://ports.renkuos.org/` (http works for a local test server). Redirects are not followed, so give the final URL. |
 | Client id, Secret | From step 1. |
 | Ports tree | The RenkuOSPorts checkout, `~/RenkuOSPorts` by default (also when empty); cloned there if it is not a git checkout yet. Packages are collected from its `packages/` directory. |
 | HaikuPorter command | `haikuporter` or a full path. |

@@ -17,7 +17,7 @@ void
 settings_init(Settings *s)
 {
 	memset(s, 0, sizeof(*s));
-	s->server = g_strdup("http://localhost:8080/");
+	s->server = g_strdup("https://ports.renkuos.org/");
 	s->client_id = g_strdup("");
 	s->secret = g_strdup("");
 	s->docker_path = g_strdup("docker");

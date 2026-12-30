@@ -38,7 +38,7 @@ Environment (all optional except where the subcommand needs them; `build` also r
 | `RENKUPORTS_JOBS` | `4` | `-j` for HaikuPorter and `-smp` for QEMU |
 | `RENKUPORTS_GUEST_MB` | `8192` | guest RAM; the arm64 bootstrap runs used 12288. Container needs about this plus 1 GiB |
 | `RENKUPORTS_ACCEL` | `auto` | `kvm` fails with exit 3 if unavailable; `tcg` forces emulation |
-| `RENKUPORTS_REPO_URL` | the public RenkuOSPorts package repo | pkgman repository the guest uses for `--get-dependencies` |
+| `RENKUPORTS_REPO_URL` | `https://ports.renkuos.org/repo/<arch>` | pkgman repository the guest uses for `--get-dependencies` |
 | `RENKUPORTS_IMAGE_BASE_URL`, `RENKUPORTS_IMAGES_MANIFEST` | the baked-in manifest | override guest image manifest (testing) |
 | `RENKUPORTS_FRESH` | `0` | `1` discards the arch's work overlay first (clean guest, much slower, see B) |
 | `RENKUPORTS_GRACE` | `60` | seconds the entrypoint gives the guest to shut down on SIGTERM |
