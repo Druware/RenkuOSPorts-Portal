@@ -44,7 +44,7 @@ Test Connection gets a token and shows the client, its owner, the queued jobs fo
 
 The Status tab shows the state (connecting, idle, building, paused, stopped, or the last error), the current job with its elapsed time, the queue line from the server, the live build output and the recent results (newest first). While a job runs the state names the platform, the accelerator (`KVM` or `TCG (slow)`), the image and "guest booting" until the guest's first output. Apple Silicon builds arm64 under TCG inside Docker Desktop, which is slow (hours for large ports).
 
-- Start: runs the pre-flight, then polls for jobs; or resumes after Pause.
+- Start: runs the pre-flight, then polls for jobs; or resumes after Pause, also when the client paused itself. Without a client id or a secret it does not contact the portal: the app stays stopped, says what is missing and shows the Settings tab (also with `run_on_start`).
 - Pause: lets the current job finish its normal path (including the wait and retry after exit 4), then stops claiming.
 - Stop: aborts the HTTP request in flight (an upload, for example), stops the container with `docker stop -t 90 renkuports-job-<id>` (`docker kill` after 100 s), gives the job back to the queue and stops. Quitting the app during a job does the same first.
 
@@ -57,7 +57,7 @@ On Start the client reads `/api/client/me` and runs the pre-flight: Docker and i
 Then for each job:
 
 1. Claims it (`POST /api/client/jobs/next`). The claim is never aborted by Stop: if Stop arrives while it is in flight and the job comes back, the job is released at once without building.
-2. Creates `work_dir/job-<id>/out`, opens `build.log`, reads `portsRepo` from `/api/client/me` (without one the job fails: the container cannot clone the tree) and runs, as in spec section A:
+2. Empties `work_dir/job-<id>` if an earlier build left it (the directory itself stays, since Docker Desktop can refuse to mount a path whose parent was recreated), creates `out` in it, opens `build.log`, reads `portsRepo` from `/api/client/me` (without one the job fails: the container cannot clone the tree) and runs, as in spec section A:
 
         docker run --rm --init --name renkuports-job-<id> -v <cache_volume>:/cache -v <out>:/out \
           -e RENKUPORTS_JOB_ID=... -e RENKUPORTS_PLATFORM=... -e RENKUPORTS_RECIPE_PATH=... \
@@ -73,12 +73,14 @@ Then for each job:
 | 0 | built | upload, then `complete` (no `.hpkg` at all fails the job) |
 | 1 | build failed | `fail`, summary `build failed (exit 1)` |
 | 2 | bad arguments or environment (a client bug) | `fail`, then pause the client |
-| 3 | infrastructure failure (guest, clone, disk, KVM, QEMU) | release |
-| 4 | cache volume busy | wait 30 s and run once more (Pause does not cut the wait short); a second 4 is released |
-| 5 | guest image missing or bad | release, "run Prepare" |
-| 75 | stopped by `docker stop` | release, `client stopped` |
-| 125 to 127, 137 | docker failed or the container was killed | release |
+| 3 | infrastructure failure (guest, clone, disk, KVM, QEMU) | release, then pause the client |
+| 4 | cache volume busy | wait 30 s and run once more (Pause does not cut the wait short); a second 4 is released, then pause the client |
+| 5 | guest image missing or bad | release, "run Prepare", then pause the client |
+| 75 | stopped by `docker stop`, not by the Stop button | release, then pause the client |
+| 125 to 127, 137 | docker failed or the container was killed | release, then pause the client |
 | other | unexpected | `fail`, `container exited with code N` |
+
+A job is also released, and the client paused, when the work directory cannot be used, docker is not found, `docker pull` fails (`pull_policy=always`) or `/api/client/me` cannot be read after the claim. The client pauses because the next job would end the same way and the server fails a job on its third release: fix the reason shown in the state and press Start.
 
 Release is `POST /api/client/jobs/{id}/release` with `{"reason": "...", "log": "..."}`, which puts the job back in the queue. A server without that endpoint answers 404; the client then calls `fail` with the summary `infrastructure: <reason>`. Stop always releases, whatever the exit code. Tokens are refreshed before their 12 h lifetime ends and on a 401 (the request is retried once).
 
@@ -88,15 +90,15 @@ Release is `POST /api/client/jobs/{id}/release` with `{"reason": "...", "log": "
 
     renkuports-builder-cli [--settings <file>] [--once]
 
-It reads the settings file (default as above) and the secret from `RENKUPORTS_SECRET`, else the Keychain. `--once` pauses as soon as a job starts, so it exits after that job is reported (or right away when the pre-flight fails). SIGINT and SIGTERM are Stop.
+It reads the settings file (default as above) and the secret from `RENKUPORTS_SECRET`, else the Keychain. `--once` pauses as soon as a job starts, so it exits after that job is reported (or right away when the pre-flight fails). Without a client id or a secret it exits with status 1 before contacting the portal. SIGINT and SIGTERM are Stop.
 
 ## Testing
 
     swift test           # BuilderCore unit tests (Swift Testing), no Docker, no server
     Tests/e2e/run.sh     # end-to-end: the CLI against a stub server and a fake docker
 
-The unit tests cover the settings file, the Keychain (under a test-only service name, removed afterwards; skipped when the login keychain is not writable), JSON escaping, the multipart layout, the exit-code mapping, the `docker run` arguments, `.hpkg` collection, the riscv64 refusal, and against a `URLProtocol` stub the 401 retry, release and its fallback to fail on 404, cancelling a request, Stop during a claim, and Pause and Stop during the exit 4 wait (the latter two with the fake docker).
+The unit tests cover the settings file, the Keychain (under a test-only service name, removed afterwards; skipped when the login keychain is not writable), JSON escaping, the multipart layout, the exit-code mapping, the `docker run` arguments, `.hpkg` collection, the riscv64 refusal, and against a `URLProtocol` stub the 401 retry, release and its fallback to fail on 404, cancelling a request, Start without credentials, Stop during a claim, and with the fake docker Pause and Stop during the exit 4 wait, the pause after a job is given back, and a repeated build of one job.
 
-`Tests/e2e/run.sh` starts `stub_server.py` (one job; it checks each upload's part order, SHA-256 and `buildDate`) and runs the CLI with `docker_path=Tests/e2e/fake_docker.sh`, which answers the pre-flight and emulates the container (`fail*` ports exit 1, `infra*` exit 3, `busy*` exit 4 once, `slow*` run until `docker stop`). Scenarios: build, upload and complete (with a forced 401); Stop during a build against a server without the release endpoint; exit 3 released; exit 1 failed; and the `build_command` hook with `client/scripts/mock-build.sh`. `VERBOSE=1` prints each scenario's requests, client output and docker calls.
+`Tests/e2e/run.sh` starts `stub_server.py` (one job; it checks each upload's part order, SHA-256 and `buildDate`) and runs the CLI with `docker_path=Tests/e2e/fake_docker.sh`, which answers the pre-flight and emulates the container (`fail*` ports exit 1, `infra*` exit 3, `exit<n>` exit n, `busy*` exit 4 once, `slow*` run until `docker stop`). Scenarios: build, upload and complete (with a forced 401); Stop during a build against a server without the release endpoint; exit 3 released; exit 1 failed; no secret; and the `build_command` hook with `client/scripts/mock-build.sh`. `VERBOSE=1` prints each scenario's requests, client output and docker calls.
 
 To try the real container, set `image` to a locally built `renkuports-builder:dev` (see `containers/builder`).

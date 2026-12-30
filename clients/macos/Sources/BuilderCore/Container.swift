@@ -37,7 +37,8 @@ public enum Container {
         case fail(String)
         /// Exit 2 is a client bug: fail the job and pause the client.
         case failAndPause(String)
-        /// Infrastructure or Stop: `POST jobs/{id}/release` (falls back to fail on an old server).
+        /// Infrastructure or Stop: `POST jobs/{id}/release` (falls back to fail on an old server). Without Stop the
+        /// client then pauses.
         case release(String)
         /// Exit 4 (cache volume busy): wait and run once more.
         case retry
@@ -56,7 +57,7 @@ public enum Container {
         case 3: return .release("infrastructure failure (exit 3)")
         case 4: return retried ? .release("cache volume busy (exit 4)") : .retry
         case 5: return .release("guest image missing or bad (exit 5); run Prepare")
-        case 75: return .release("client stopped")
+        case 75: return .release("the container was stopped (exit 75)")
         case 125 ... 127, 137: return .release("docker failed (exit \(exitCode))")
         default: return .fail("container exited with code \(exitCode)")
         }

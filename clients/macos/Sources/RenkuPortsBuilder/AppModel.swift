@@ -10,6 +10,8 @@ final class AppModel {
 
     var settings = Settings()
     let hasSavedSettings: Bool
+    /// The selected tab: `status` or `settings`.
+    var tab: String
     var settingsStatus = ""
     var checks: [Preflight.Check] = []
 
@@ -30,6 +32,7 @@ final class AppModel {
     init() {
         let loaded = try? Settings.load()
         hasSavedSettings = loaded != nil
+        tab = loaded != nil ? "status" : "settings"
         settings = loaded ?? Settings()
         settings.secret = Keychain.readSecret() ?? ""
         settingsStatus = hasSavedSettings ? "" : "No settings saved yet."
@@ -44,6 +47,11 @@ final class AppModel {
     // MARK: - Buttons
 
     func start() {
+        if !isRunning, let problem = settings.missingCredentials {
+            // The worker refuses to start and sets the state; show where to fix it.
+            settingsStatus = problem
+            tab = "settings"
+        }
         isPaused = false
         isRunning = true
         let settings = settings
