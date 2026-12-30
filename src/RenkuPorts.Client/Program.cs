@@ -79,10 +79,16 @@ namespace RenkuPorts.Client
                 try
                 {
                     var job = await NextAsync(portsFile is null ? null : ReadPorts(portsFile), ct);
-                    // A released job is queued again: claiming at once would take it straight back.
-                    var wait = job is null || !await ProcessAsync(job, ct);
+                    var released = job is not null && !await ProcessAsync(job, ct);
                     if (once) { if (job is null) Log("no job queued"); return 0; }
-                    if (wait) await Task.Delay(poll, ct);
+                    if (released)
+                    {
+                        // The next job would end the same way, and the server fails a job on its third release. Exiting
+                        // instead could make a supervisor restart the client, straight into the next claim.
+                        Log($"job {job!.JobId} was given back because of a problem with this machine (see above); claiming nothing more: fix it and restart the client");
+                        await Task.Delay(Timeout.Infinite, ct);
+                    }
+                    if (job is null) await Task.Delay(poll, ct);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
@@ -138,17 +144,18 @@ namespace RenkuPorts.Client
         /// </summary>
         private static bool IsEnvironmentExit(int code) => code is 3 or 4 or 5 or 75;
 
-        /// <summary>Builds and reports one job. Returns false if it was released instead of completed or failed.</summary>
+        /// <summary>Builds and reports one job. Returns false if it was released because of a problem with this machine.</summary>
         private async Task<bool> ProcessAsync(JobInfo job, CancellationToken ct)
         {
             Log($"job {job.JobId}: building {job.PortName} {job.Version} for {job.Platform}");
             var dir = Path.Combine(workDir, $"job-{job.JobId}");
-            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
-            var outDir = Directory.CreateDirectory(Path.Combine(dir, "out")).FullName;
+            var outDir = Path.Combine(dir, "out");
             var logPath = Path.Combine(dir, "build.log");
 
             try
             {
+                if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+                Directory.CreateDirectory(outDir);
                 var exit = await RunBuildAsync(job, outDir, logPath, ct);
                 if (exit == 4) // another build holds the cache volume: the spec has clients wait and retry once
                 {
@@ -183,7 +190,13 @@ namespace RenkuPorts.Client
             }
             catch (System.ComponentModel.Win32Exception e)
             {
-                await FailAsync(job, $"cannot start BuildCommand '{buildCommand}': {e.Message}", logPath);
+                await ReleaseAsync(job, $"cannot start BuildCommand '{buildCommand}': {e.Message}", logPath);
+                return false;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) // WorkDir not writable, disk full, ...
+            {
+                await ReleaseAsync(job, $"cannot use the work directory: {e.Message}", logPath);
+                return false;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -192,7 +205,14 @@ namespace RenkuPorts.Client
             }
             finally
             {
-                if (Directory.Exists(outDir)) Directory.Delete(outDir, recursive: true); // hpkgs can be large; build.log stays
+                try
+                {
+                    if (Directory.Exists(outDir)) Directory.Delete(outDir, recursive: true); // hpkgs can be large; build.log stays
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) // must not replace the job's outcome
+                {
+                    Log($"job {job.JobId}: cannot delete {outDir}: {e.Message}");
+                }
             }
             return true;
         }
@@ -210,7 +230,16 @@ namespace RenkuPorts.Client
 
             await using var log = new StreamWriter(logPath, append: false, Encoding.UTF8) { AutoFlush = true };
             using var p = new Process { StartInfo = psi };
-            DataReceivedEventHandler write = (_, e) => { if (e.Data is not null) lock (log) log.WriteLine(e.Data); };
+            IOException? logError = null; // thrown in the handler it would end the process
+            DataReceivedEventHandler write = (_, e) =>
+            {
+                if (e.Data is null) return;
+                lock (log)
+                {
+                    try { log.WriteLine(e.Data); }
+                    catch (IOException x) { logError ??= x; }
+                }
+            };
             p.OutputDataReceived += write;
             p.ErrorDataReceived += write;
             p.Start();
@@ -226,7 +255,7 @@ namespace RenkuPorts.Client
                 throw;
             }
             p.WaitForExit(); // drains the redirected output
-            return p.ExitCode;
+            return logError is null ? p.ExitCode : throw logError;
         }
 
         /// <summary>Asks the build to stop (SIGTERM, so a script can clean up, e.g. build-stack-arm64.sh pausing the stack), then kills it.</summary>
@@ -332,15 +361,26 @@ namespace RenkuPorts.Client
 
         private record TokenResponse(string AccessToken, DateTime ExpiresAt);
 
-        /// <summary>The last 5 MB of the build log (the end is where the error is).</summary>
+        /// <summary>The last 5 MB of the build log (the end is where the error is). Never throws for an unreadable log, so the job is still reported.</summary>
         private static string ReadLogTail(string path)
         {
             if (!File.Exists(path)) return "";
-            using var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            if (f.Length > MaxLogBytes) f.Seek(-MaxLogBytes, SeekOrigin.End);
-            return new StreamReader(f, Encoding.UTF8).ReadToEnd();
+            try
+            {
+                using var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                if (f.Length > MaxLogBytes) f.Seek(-MaxLogBytes, SeekOrigin.End);
+                return new StreamReader(f, Encoding.UTF8).ReadToEnd();
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                return $"cannot read the build log: {e.Message}";
+            }
         }
 
-        private static void Log(string msg) => Console.WriteLine($"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {msg}");
+        private static void Log(string msg)
+        {
+            try { Console.WriteLine($"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {msg}"); }
+            catch (IOException) { } // stdout can be a file on the same full disk; the job still has to be released
+        }
     }
 }

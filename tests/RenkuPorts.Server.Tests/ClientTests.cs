@@ -33,7 +33,6 @@ public sealed class ClientTests : IAsyncLifetime
     }
 
     private string PortsFile => Path.Combine(_dir, "ports.txt");
-    private int Claims => _calls.Count(c => c.Call == "next");
 
     /// <summary>A client whose BuildCommand is a shell script, which also appends a line to the file <c>runs</c>.</summary>
     private BuildClient Client(string script, TimeSpan poll, string? portsFile = null)
@@ -82,16 +81,60 @@ public sealed class ClientTests : IAsyncLifetime
         Assert.Equal("client stopped", JsonDocument.Parse(_calls.Last().Body).RootElement.GetProperty("reason").GetString());
     }
 
-    [Fact]
-    public async Task A_released_job_is_not_claimed_again_at_once()
+    /// <summary>Runs the client with a very short poll until it gives its job back, and checks that it then claims nothing more but keeps running. Returns the reason.</summary>
+    private async Task<string?> ReleasesAndStopsClaiming(BuildClient client)
     {
         using var stop = new CancellationTokenSource();
-        var run = Client("exit 3", TimeSpan.FromHours(1)).RunAsync(once: false, stop.Token);
-        await Until(() => _calls.Any(c => c.Call == "release"));
+        var run = client.RunAsync(once: false, stop.Token);
+        await Until(() => _calls.Count >= 2 || run.IsCompleted);
         await Task.Delay(500);
-        Assert.Equal(1, Claims);
+        Assert.Equal(["next", "release"], _calls.Select(c => c.Call));
+        Assert.False(run.IsCompleted);
         stop.Cancel();
         Assert.Equal(0, await run);
+        return JsonDocument.Parse(_calls.Last().Body).RootElement.GetProperty("reason").GetString();
+    }
+
+    [Theory]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    [InlineData(75)]
+    public async Task Nothing_is_claimed_after_a_problem_with_the_machine(int code) =>
+        Assert.Equal($"build command exited with code {code}", await ReleasesAndStopsClaiming(Client($"exit {code}", TimeSpan.FromMilliseconds(10))));
+
+    [Fact]
+    public async Task A_build_command_that_cannot_be_started_is_a_problem_with_the_machine()
+    {
+        var client = Client("exit 0", TimeSpan.FromMilliseconds(10));
+        File.Delete(Path.Combine(_dir, "build.sh"));
+        Assert.StartsWith("cannot start BuildCommand", await ReleasesAndStopsClaiming(client));
+    }
+
+    [Fact]
+    public async Task An_unusable_work_directory_is_a_problem_with_the_machine()
+    {
+        File.WriteAllText(Path.Combine(_dir, "work"), "a file, not a directory");
+        Assert.StartsWith("cannot use the work directory", await ReleasesAndStopsClaiming(Client("exit 0", TimeSpan.FromMilliseconds(10))));
+        Assert.False(File.Exists(Path.Combine(_dir, "runs")));
+    }
+
+    [Fact]
+    public async Task Leftovers_that_cannot_be_read_or_deleted_do_not_prevent_the_release()
+    {
+        var job = Directory.CreateDirectory(Path.Combine(_dir, "work", "job-1")).FullName;
+        Directory.CreateDirectory(Path.Combine(job, "out"));
+        File.WriteAllText(Path.Combine(job, "build.log"), "old");
+        File.SetUnixFileMode(Path.Combine(job, "build.log"), UnixFileMode.None);
+        File.SetUnixFileMode(job, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            Assert.StartsWith("cannot use the work directory", await ReleasesAndStopsClaiming(Client("exit 0", TimeSpan.FromMilliseconds(10))));
+        }
+        finally
+        {
+            File.SetUnixFileMode(job, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
     }
 
     [Theory]
