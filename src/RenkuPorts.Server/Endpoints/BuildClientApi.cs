@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Security.Claims;
+using System.Text.Json;
 using Azure.Storage.Blobs;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Net.Http.Headers;
@@ -24,8 +25,12 @@ public static partial class BuildClientApi
     private const string ReleasedPrefix = "Released: ";
     /// <summary>Releases of a job (claims given back or expired, since it was last queued) after which the next release fails it.</summary>
     public const int MaxReleases = 3;
+    /// <summary>Most port names a claim may list (the ports tree has about 4000 recipes), and the longest one (the recipe column's length).</summary>
+    public const int MaxClaimPorts = 5000, MaxPortName = 200;
 
     public record TokenRequest(string? ClientId, string? Secret);
+    /// <summary>The optional body of a claim. <c>Ports</c>: claim only jobs of these ports; null means any port, an empty array none.</summary>
+    public record NextRequest(string?[]? Ports);
     public record LogBody(string? Log);
     public record FailRequest(string? Summary, string? Log);
     public record ReleaseRequest(string? Reason, string? Log);
@@ -80,6 +85,14 @@ public static partial class BuildClientApi
             var client = (BuildClient)http.Items[ClientItem]!;
             var now = time.GetUtcNow().UtcDateTime;
 
+            // Read whatever the content type: clients send an empty text/plain body, and a filter sent with the wrong type must not be ignored.
+            string?[]? ports = null;
+            var body = await new StreamReader(http.Request.Body).ReadToEndAsync(http.RequestAborted);
+            try { if (!string.IsNullOrWhiteSpace(body)) ports = JsonSerializer.Deserialize<NextRequest>(body, JsonSerializerOptions.Web)?.Ports; }
+            catch (JsonException) { return BadRequest("The body must be empty or JSON: { \"ports\": [\"name\", ...] }."); }
+            if (ports is not null && (ports.Length > MaxClaimPorts || ports.Any(p => string.IsNullOrWhiteSpace(p) || p.Length > MaxPortName)))
+                return BadRequest($"ports must be at most {MaxClaimPorts} port names of 1 to {MaxPortName} characters.");
+
             var expired = await ReleaseClaimsAsync(db, blobs, now, null);
             if (expired.Count > 0)
                 await NotifyAdmins(users, notifier, logs, $"[RenkuPorts] {expired.Count} build lease(s) expired",
@@ -92,6 +105,7 @@ public static partial class BuildClientApi
             // (completion + its duration, written with the completion); other clients may at once. The window rows are written
             // before the job becomes Queued again (by the verifier), so the claim never sees a slot without its window.
             // ClaimReady: only jobs whose port's dependencies are all published (as queue top N), so a build never lacks one.
+            // {6} is the caller's port filter as a JSON array (OPENJSON needs database compatibility level 130), or null for any port.
             // ClaimOrder: highest build priority of the job's port first, then oldest (the queue position uses it too).
             var lease = now.AddHours(cfg.GetValue("Jobs:LeaseHours", 72.0));
             var claimed = await db.Database.SqlQuery<long>(FormattableStringFactory.Create($$"""
@@ -103,6 +117,8 @@ public static partial class BuildClientApi
                     WHERE Status = 'Queued' AND Platform = {0}
                       AND NOT EXISTS (SELECT 1 FROM JobBuilds b WHERE b.JobId = Jobs.Id AND b.Status = 'Completed'
                                       AND b.ClientId = {1} AND b.ExclusiveUntil > {2})
+                      AND ({6} IS NULL OR EXISTS (SELECT 1 FROM Recipes r JOIN OPENJSON({6}) WITH (Name nvarchar(200) '$') f ON f.Name = r.PortName
+                                                  WHERE r.Id = Jobs.RecipeId))
                       AND {{ClaimReady}}
                     ORDER BY {{ClaimOrder}})
                 UPDATE next SET Status = 'InProgress', ClaimedByClientId = {1}, ClaimedAt = {2},
@@ -112,7 +128,8 @@ public static partial class BuildClientApi
                 SELECT c.Id, (SELECT COUNT(*) FROM JobBuilds x WHERE x.JobId = c.Id) + 1, {1}, {4}, {5}, 'InProgress', {2} FROM @claimed c;
                 COMMIT;
                 SELECT Id AS Value FROM @claimed;
-                """, client.Platform, client.Id, now, lease, client.Name, client.OwnerId)).ToListAsync();
+                """, client.Platform, client.Id, now, lease, client.Name, client.OwnerId,
+                ports is null ? null : JsonSerializer.Serialize(ports))).ToListAsync();
             if (claimed.Count == 0) return Results.NoContent();
 
             return Results.Ok(await db.Jobs.Where(j => j.Id == claimed[0]).Select(j => new
