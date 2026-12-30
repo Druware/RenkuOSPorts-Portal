@@ -25,6 +25,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\RenkuPorts.Client\RenkuPorts.Client.csproj" />
     <ProjectReference Include="..\..\src\RenkuPorts.Server\RenkuPorts.Server.csproj" />
   </ItemGroup>
 

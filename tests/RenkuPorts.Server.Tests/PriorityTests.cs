@@ -178,6 +178,64 @@ public partial class ApiTests
     }
 
     [Fact]
+    public async Task Claim_takes_only_the_listed_ports()
+    {
+        var admin = await app.SignedInAsync();
+        var (_, client) = await app.BuildClientAsync(admin);
+        await QueueAsync(admin, "openexr30");
+        await QueueAsync(admin, "zlib");
+        await QueueAsync(admin, "foo");
+        await SetPriorityAsync("openexr30", 9);
+        await SetPriorityAsync("foo", 2);
+        Task<HttpResponseMessage> Next(object body) => client.PostAsJsonAsync("/api/client/jobs/next", body);
+        static async Task<string> Port(HttpResponseMessage res) => (await res.Content.ReadFromJsonAsync<ClaimedJob>())!.PortName;
+
+        Assert.Equal(HttpStatusCode.NoContent, (await Next(new { ports = Array.Empty<string>() })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await Next(new { ports = new[] { "nosuchport", "zlib') OR 1=1 --" } })).StatusCode);
+        // The claim order holds within the list: foo (2) before zlib (0), and openexr30 (9) is left alone.
+        var listed = new { ports = new[] { "zlib", "foo" } };
+        Assert.Equal("foo", await Port(await Next(listed)));
+        Assert.Equal("zlib", await Port(await Next(listed)));
+        Assert.Equal(HttpStatusCode.NoContent, (await Next(listed)).StatusCode);
+        Assert.Equal("openexr30", (await ClaimAsync(client)).PortName);
+    }
+
+    /// <summary>No filter: what the Haiku and Linux clients send (empty text/plain), an empty JSON body, and a missing or null ports field.</summary>
+    [Theory]
+    [InlineData("", "text/plain")]
+    [InlineData("", "application/json")]
+    [InlineData("{}", "application/json")]
+    [InlineData("{\"ports\":null}", "application/json")]
+    public async Task Claim_without_ports_takes_any_port(string body, string type)
+    {
+        var admin = await app.SignedInAsync();
+        var (_, client) = await app.BuildClientAsync(admin);
+        await QueueAsync(admin, "zlib");
+        await QueueAsync(admin, "foo");
+        await SetPriorityAsync("foo", 2);
+
+        var res = await client.PostAsync("/api/client/jobs/next", new StringContent(body, null, type));
+        Assert.Equal("foo", (await res.Content.ReadFromJsonAsync<ClaimedJob>())!.PortName);
+    }
+
+    [Fact]
+    public async Task Claim_rejects_invalid_ports()
+    {
+        var admin = await app.SignedInAsync();
+        var (_, client) = await app.BuildClientAsync(admin);
+        await QueueAsync(admin, "zlib");
+        async Task<HttpStatusCode> Next(string body) => (await client.PostAsync("/api/client/jobs/next", new StringContent(body))).StatusCode;
+        static string Ports(params string?[] ports) => System.Text.Json.JsonSerializer.Serialize(new { ports });
+
+        foreach (var body in new[] { "zlib", "[\"zlib\"]", "{\"ports\":\"zlib\"}", "{\"ports\":[1]}", Ports("zlib", null), Ports("zlib", " "),
+            Ports(new string('a', 201)), Ports([.. Enumerable.Repeat("zlib", 5001)]) })
+            Assert.Equal(HttpStatusCode.BadRequest, await Next(body));
+        // At the limits, and as text/plain: still a filter.
+        Assert.Equal(HttpStatusCode.NoContent, await Next(Ports([.. Enumerable.Repeat(new string('a', 200), 5000)])));
+        Assert.Equal(HttpStatusCode.OK, await Next(Ports("zlib")));
+    }
+
+    [Fact]
     public async Task Claim_skips_jobs_whose_dependencies_are_not_published()
     {
         var admin = await app.SignedInAsync();

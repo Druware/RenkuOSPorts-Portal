@@ -33,7 +33,8 @@ RenkuPorts.Client.BuildClient worker;
 try
 {
     worker = new RenkuPorts.Client.BuildClient(new Uri(Required("Server")), Required("ClientId"), Required("Secret"), command is null ? Required("BuildCommand") : cfg["BuildCommand"] ?? "",
-        Path.GetFullPath(cfg["WorkDir"] ?? "work"), TimeSpan.FromSeconds(cfg.GetValue("PollSeconds", 60)));
+        Path.GetFullPath(cfg["WorkDir"] ?? "work"), TimeSpan.FromSeconds(cfg.GetValue("PollSeconds", 60)),
+        cfg["PortsFile"] is null ? null : Path.GetFullPath(Required("PortsFile")));
 }
 catch (InvalidOperationException e)
 {
@@ -58,7 +59,7 @@ namespace RenkuPorts.Client
     }
 
     /// <summary>The poll / build / report loop.</summary>
-    public partial class BuildClient(Uri server, string clientId, string secret, string buildCommand, string workDir, TimeSpan poll)
+    public partial class BuildClient(Uri server, string clientId, string secret, string buildCommand, string workDir, TimeSpan poll, string? portsFile = null)
     {
         private const long MaxLogBytes = 5 << 20;
         /// <summary>AssemblyInformationalVersion, set at build time with <c>-p:Version=$(scripts/version.sh)</c>.</summary>
@@ -77,10 +78,11 @@ namespace RenkuPorts.Client
             {
                 try
                 {
-                    var job = await NextAsync(ct);
-                    if (job is not null) await ProcessAsync(job, ct);
-                    else if (!once) await Task.Delay(poll, ct);
+                    var job = await NextAsync(portsFile is null ? null : ReadPorts(portsFile), ct);
+                    // A released job is queued again: claiming at once would take it straight back.
+                    var wait = job is null || !await ProcessAsync(job, ct);
                     if (once) { if (job is null) Log("no job queued"); return 0; }
+                    if (wait) await Task.Delay(poll, ct);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
@@ -104,14 +106,40 @@ namespace RenkuPorts.Client
             return await resp.Content.ReadFromJsonAsync<T>(ct) ?? throw new ApiException(resp.StatusCode, "empty response");
         }
 
-        private async Task<JobInfo?> NextAsync(CancellationToken ct)
+        /// <summary>
+        /// The ports listed in a PortsFile: one per line, blank lines and <c>#</c> comments ignored. Throws <see cref="IOException"/>
+        /// if it cannot be read or lists none, so a broken file never becomes a claim for any port.
+        /// </summary>
+        public static string[] ReadPorts(string path)
         {
-            using var resp = await SendAsync(() => new HttpRequestMessage(HttpMethod.Post, "api/client/jobs/next"), ct);
+            try
+            {
+                var ports = File.ReadLines(path).Select(l => l.Split('#')[0].Trim()).Where(l => l.Length > 0).ToArray();
+                return ports.Length > 0 ? ports : throw new IOException($"PortsFile {path} lists no ports; not claiming");
+            }
+            catch (UnauthorizedAccessException e)
+            {
+                throw new IOException(e.Message, e);
+            }
+        }
+
+        /// <summary>Claims the next job, only of <paramref name="ports"/> unless null.</summary>
+        private async Task<JobInfo?> NextAsync(string[]? ports, CancellationToken ct)
+        {
+            using var resp = await SendAsync(() => new HttpRequestMessage(HttpMethod.Post, "api/client/jobs/next")
+                { Content = ports is null ? null : JsonContent.Create(new { ports }) }, ct);
             if (resp.StatusCode == HttpStatusCode.NoContent) return null;
             return await resp.Content.ReadFromJsonAsync<JobInfo>(ct);
         }
 
-        private async Task ProcessAsync(JobInfo job, CancellationToken ct)
+        /// <summary>
+        /// BuildCommand exit codes that are about this machine, not the port (docs/linux-mac-build-clients.md, "Exit codes"):
+        /// 3 infrastructure failure, 4 cache volume busy, 5 guest image missing or invalid, 75 interrupted.
+        /// </summary>
+        private static bool IsEnvironmentExit(int code) => code is 3 or 4 or 5 or 75;
+
+        /// <summary>Builds and reports one job. Returns false if it was released instead of completed or failed.</summary>
+        private async Task<bool> ProcessAsync(JobInfo job, CancellationToken ct)
         {
             Log($"job {job.JobId}: building {job.PortName} {job.Version} for {job.Platform}");
             var dir = Path.Combine(workDir, $"job-{job.JobId}");
@@ -122,11 +150,22 @@ namespace RenkuPorts.Client
             try
             {
                 var exit = await RunBuildAsync(job, outDir, logPath, ct);
+                if (exit == 4) // another build holds the cache volume: the spec has clients wait and retry once
+                {
+                    Log($"job {job.JobId}: cache volume busy (exit 4), retrying in {poll.TotalSeconds}s");
+                    await Task.Delay(poll, ct);
+                    exit = await RunBuildAsync(job, outDir, logPath, ct);
+                }
+                if (IsEnvironmentExit(exit))
+                {
+                    await ReleaseAsync(job, $"build command exited with code {exit}", logPath);
+                    return false;
+                }
                 var hpkgs = Directory.GetFiles(outDir, "*.hpkg");
                 if (exit != 0 || hpkgs.Length == 0)
                 {
                     await FailAsync(job, exit != 0 ? $"build command exited with code {exit}" : "build produced no .hpkg", logPath);
-                    return;
+                    return true;
                 }
                 try
                 {
@@ -148,13 +187,14 @@ namespace RenkuPorts.Client
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
-                await FailAsync(job, "client stopped", logPath);
+                await ReleaseAsync(job, "client stopped", logPath);
                 throw;
             }
             finally
             {
                 if (Directory.Exists(outDir)) Directory.Delete(outDir, recursive: true); // hpkgs can be large; build.log stays
             }
+            return true;
         }
 
         /// <summary>Runs <c>BuildCommand &lt;port&gt; &lt;version&gt; &lt;outDir&gt;</c>, stdout and stderr to the log file.</summary>
@@ -230,20 +270,32 @@ namespace RenkuPorts.Client
             Log($"job {job.JobId}: uploaded {Path.GetFileName(path)}");
         }
 
-        /// <summary>Reports the failure. Runs even after cancellation, so a stopped client does not leave its job claimed.</summary>
-        private async Task FailAsync(JobInfo job, string summary, string logPath)
+        /// <summary>Reports the failure, which files a build issue and blocks the port.</summary>
+        private Task FailAsync(JobInfo job, string summary, string logPath)
         {
             Log($"job {job.JobId}: failed: {summary}");
+            return ReportAsync(job, "fail", new { summary, log = ReadLogTail(logPath) });
+        }
+
+        /// <summary>Gives the job back to the queue, for a reason that is not the port's (the server fails it on its third release).</summary>
+        private Task ReleaseAsync(JobInfo job, string reason, string logPath)
+        {
+            Log($"job {job.JobId}: giving it back: {reason}");
+            return ReportAsync(job, "release", new { reason, log = ReadLogTail(logPath) });
+        }
+
+        /// <summary>Posts a job's outcome. Runs even after cancellation, so a stopped client does not leave its job claimed.</summary>
+        private async Task ReportAsync(JobInfo job, string outcome, object body)
+        {
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
             try
             {
-                var log = ReadLogTail(logPath);
-                using var _ = await SendAsync(() => new HttpRequestMessage(HttpMethod.Post, $"api/client/jobs/{job.JobId}/fail")
-                    { Content = JsonContent.Create(new { summary, log }) }, timeout.Token);
+                using var _ = await SendAsync(() => new HttpRequestMessage(HttpMethod.Post, $"api/client/jobs/{job.JobId}/{outcome}")
+                    { Content = JsonContent.Create(body) }, timeout.Token);
             }
             catch (Exception e) when (e is HttpRequestException or ApiException or OperationCanceledException)
             {
-                Log($"job {job.JobId}: reporting the failure failed ({e.Message}); the job stays claimed until its lease expires");
+                Log($"job {job.JobId}: reporting the {outcome} failed ({e.Message}); the job stays claimed until its lease expires");
             }
         }
 
