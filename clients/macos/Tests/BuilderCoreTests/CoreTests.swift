@@ -96,7 +96,7 @@ private func temporaryDirectory() throws -> URL {
     (4, false, false, .retry),
     (4, false, true, .release("cache volume busy (exit 4)")),
     (5, false, false, .release("guest image missing or bad (exit 5); run Prepare")),
-    (75, false, false, .release("client stopped")),
+    (75, false, false, .release("the container was stopped (exit 75)")),
     (125, false, false, .release("docker failed (exit 125)")),
     (126, false, false, .release("docker failed (exit 126)")),
     (127, false, false, .release("docker failed (exit 127)")),

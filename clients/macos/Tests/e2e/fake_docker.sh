@@ -2,8 +2,8 @@
 # Fake docker for the end-to-end test (docker_path=<this script>). Logs each call to $FAKE_DOCKER_LOG.
 # run ... info --json: prints an arm64 image info. run ... build <arch> <port> <version>: behaves like the
 # container's mock subcommand: writes <port>-<version>-1-<arch>.hpkg (and a -source.hpkg the client must skip) to
-# the /out mount; a port starting with "fail" exits 1, "infra" exits 3, "slow" runs until docker stop (exit 75),
-# "busy" exits 4 on the first run of a job and builds on the second.
+# the /out mount; a port starting with "fail" exits 1, "infra" exits 3, "exit<n>" exits n, "slow" runs until docker
+# stop (exit 75), "busy" exits 4 on the first run of a job and builds on the second.
 set -u
 echo "$*" >> "${FAKE_DOCKER_LOG:-/dev/null}"
 state=${FAKE_DOCKER_STATE:-/tmp}
@@ -38,6 +38,7 @@ run)
 	case "$port" in
 	fail*) echo "error: build failed"; exit 1 ;;
 	infra*) echo "[host] guest did not boot"; exit 3 ;;
+	exit*) exit "${port#exit}" ;;
 	busy*)
 		# Exit 4 (cache volume busy) on the first run of the job, success on the retry.
 		count="$out/../busy.count"

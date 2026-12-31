@@ -27,6 +27,10 @@ do {
 }
 
 settings.secret = ProcessInfo.processInfo.environment["RENKUPORTS_SECRET"] ?? Keychain.readSecret() ?? ""
+if let problem = settings.missingCredentials {
+    FileHandle.standardError.write(Data("\(problem) (\(settingsURL.path); RENKUPORTS_SECRET or the Keychain)\n".utf8))
+    exit(1)
+}
 
 /// The sink cannot capture the worker it is passed to, so it reaches it through this.
 nonisolated(unsafe) var sinkWorker: Worker?

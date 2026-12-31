@@ -28,6 +28,14 @@ public struct Settings: Sendable, Equatable {
     /// The defaults.
     public init() {}
 
+    /// Why Start cannot work without asking the portal: no client id or no secret. Nil when both are set.
+    public var missingCredentials: String? {
+        let isBlank = { (text: String) in text.allSatisfy(\.isWhitespace) }
+        guard isBlank(clientId) || isBlank(secret) else { return nil }
+        return "not started: no \(isBlank(clientId) ? "client id" : "secret") set; "
+            + "create a build client in the portal and enter its id and secret in the settings"
+    }
+
     /// `~/Library/Application Support/RenkuPortsBuilder`.
     public static let supportDirectory = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/RenkuPortsBuilder")

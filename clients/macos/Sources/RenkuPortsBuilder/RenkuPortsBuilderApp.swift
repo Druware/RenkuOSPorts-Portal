@@ -34,15 +34,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 struct ContentView: View {
     @Bindable var model: AppModel
-    @State private var tab: String
-
-    init(model: AppModel) {
-        self.model = model
-        _tab = State(initialValue: model.hasSavedSettings ? "status" : "settings")
-    }
 
     var body: some View {
-        TabView(selection: $tab) {
+        TabView(selection: $model.tab) {
             StatusView(model: model).tabItem { Text("Status") }.tag("status")
             SettingsView(model: model).tabItem { Text("Settings") }.tag("settings")
         }

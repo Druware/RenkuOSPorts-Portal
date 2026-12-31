@@ -149,6 +149,99 @@ extension StubbedNetworkTests {
         #expect(recorder.output.components(separatedBy: "running: ").count == 2) // one docker run
         #expect(recorder.output.contains("released: client stopped"))
     }
+
+    /// Runs `port` without Pause or Stop; a worker that goes on claiming finds no second job and is stopped then.
+    private func runUntilPausedOrIdle(
+        _ settings: Settings,
+        onEvent: @escaping @Sendable (WorkerEvent) -> Void = { _ in }
+    ) async -> Recorder {
+        await runWorker(settings, busyRetryDelay: .milliseconds(10)) { event, worker in
+            onEvent(event)
+            if case let .state(text) = event, text.contains("idle") { Task { await worker.stop() } }
+        }
+    }
+
+    private func claims() -> Int { StubProtocol.requests.filter { $0.path == "/api/client/jobs/next" }.count }
+
+    @Test(arguments: [
+        (3, "infrastructure failure (exit 3)"),
+        (4, "cache volume busy (exit 4)"),
+        (5, "guest image missing or bad (exit 5); run Prepare"),
+        (75, "the container was stopped (exit 75)"),
+        (125, "docker failed (exit 125)"),
+        (127, "docker failed (exit 127)"),
+        (137, "docker failed (exit 137)"),
+    ])
+    func aJobGivenBackBecauseOfThisMachinePausesTheClient(code: Int, reason: String) async throws {
+        StubProtocol.handler = coordinator(port: "exit\(code)")
+        let recorder = try await runUntilPausedOrIdle(testSettings())
+        #expect(jobPosts() == ["release"])
+        #expect(claims() == 1)
+        #expect(recorder.output.contains(" paused: \(reason)\n"))
+    }
+
+    @Test func aFailedBuildDoesNotPauseTheClient() async throws {
+        StubProtocol.handler = coordinator(port: "failport")
+        let recorder = try await runUntilPausedOrIdle(testSettings())
+        #expect(jobPosts() == ["fail"])
+        #expect(claims() == 2)
+        #expect(!recorder.output.contains(" paused"))
+    }
+
+    @Test func anUnusableWorkDirectoryReleasesAndPauses() async throws {
+        StubProtocol.handler = coordinator(port: "libfoo")
+        let settings = try testSettings()
+        try Data().write(to: URL(fileURLWithPath: settings.workDir)) // a file where the directory should be
+        let recorder = await runUntilPausedOrIdle(settings)
+        #expect(jobPosts() == ["release"])
+        #expect(claims() == 1)
+        #expect(recorder.output.contains(" paused: cannot use the work directory: "))
+        #expect(!recorder.output.contains("running:"))
+    }
+
+    @Test func aDockerThatIsGoneReleasesAndPauses() async throws {
+        StubProtocol.handler = coordinator(port: "libfoo")
+        var settings = try testSettings()
+        let docker = settings.workDir + "-docker"
+        try FileManager.default.copyItem(atPath: fakeDocker, toPath: docker)
+        settings.dockerPath = docker
+        let recorder = await runUntilPausedOrIdle(settings) { event in
+            if case .job(.some, _) = event { try? FileManager.default.removeItem(atPath: docker) }
+        }
+        #expect(jobPosts() == ["release"])
+        #expect(claims() == 1)
+        #expect(recorder.output.contains(" paused: docker not found\n"))
+    }
+
+    @Test func aRepeatBuildKeepsTheJobDirectoryButNotItsContents() async throws {
+        let settings = try testSettings()
+        let dir = URL(fileURLWithPath: settings.workDir).appendingPathComponent("job-42")
+        let inode = { try FileManager.default.attributesOfItem(atPath: dir.path)[.systemFileNumber] as? Int }
+        StubProtocol.handler = coordinator(port: "libfoo")
+        _ = await runUntilPausedOrIdle(settings)
+        let first = try inode()
+        // What a crash during the first build would leave behind.
+        let out = dir.appendingPathComponent("out")
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        try Data("stale".utf8).write(to: out.appendingPathComponent("stale-1-1-arm64.hpkg"))
+        StubProtocol.handler = coordinator(port: "libfoo")
+        _ = await runUntilPausedOrIdle(settings)
+        #expect(jobPosts().suffix(2) == ["packages", "complete"])
+        #expect(try inode() == first)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["build.log"])
+        #expect(try !String(contentsOf: dir.appendingPathComponent("build.log"), encoding: .utf8).contains("stale"))
+    }
+
+    @Test(arguments: [("", "s", "client id"), ("c1", " ", "secret")])
+    func startWithoutCredentialsDoesNotContactTheServer(id: String, secret: String, missing: String) async throws {
+        StubProtocol.handler = coordinator(port: "libfoo")
+        var settings = try testSettings()
+        settings.clientId = id
+        settings.secret = secret
+        let recorder = await runUntilPausedOrIdle(settings)
+        #expect(StubProtocol.requests.isEmpty)
+        #expect(recorder.output.contains("not started: no \(missing) set"))
+    }
 }
 
 // MARK: - Keychain

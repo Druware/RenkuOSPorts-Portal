@@ -60,10 +60,16 @@ public actor Worker {
     /// Whether the loop runs (also while paused, until the current job ends).
     public var isRunning: Bool { loop != nil }
 
-    /// Starts the loop, or un-pauses it.
+    /// Starts the loop, or un-pauses it. Without a client id or secret it only reports that and exits.
     public func start(_ settings: Settings) {
         pausing = false
         guard loop == nil else { return }
+        if let problem = settings.missingCredentials {
+            state(problem)
+            log(problem)
+            sink(.exited)
+            return
+        }
         self.settings = settings
         stopping = false
         pauseReason = nil
@@ -170,19 +176,29 @@ public actor Worker {
         let dir = URL(fileURLWithPath: (settings.workDir as NSString).expandingTildeInPath)
             .appendingPathComponent("job-\(id)")
         let outDir = dir.appendingPathComponent("out"), logURL = dir.appendingPathComponent("build.log")
-        try? fm.removeItem(at: dir)
+        var unusable: String?
         do {
+            // Empty the directory of an earlier build but keep it: Docker Desktop can refuse to bind-mount a path
+            // whose parent was deleted and recreated.
+            if fm.fileExists(atPath: dir.path) {
+                for item in try fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+                    try fm.removeItem(at: item)
+                }
+            }
             try fm.createDirectory(at: outDir, withIntermediateDirectories: true)
             fm.createFile(atPath: logURL.path, contents: nil)
             logHandle = try FileHandle(forWritingTo: logURL)
         } catch {
-            log("warning: cannot create \(dir.path): \(error)")
+            log("cannot use \(dir.path): \(error)")
+            unusable = "cannot use the work directory: \(error.localizedDescription)"
         }
         log("job \(id): building \(name) for \(job.platform) (recipe \(job.recipePath ?? "")"
             + (job.build.map { ", build \($0)" } ?? "") + ")")
 
         var action = Container.Action.fail("build produced no .hpkg")
-        if !settings.buildCommand.isEmpty {
+        if let unusable {
+            action = .release(unusable)
+        } else if !settings.buildCommand.isEmpty {
             let argv = [settings.buildCommand, job.portName, job.version, outDir.path]
             log("running: \(argv.joined(separator: " "))")
             let code = await runChild(argv, env: [
@@ -232,6 +248,11 @@ public actor Worker {
         case let .release(reason):
             await release(id, reason, log: logTail())
             result = "released: \(reason)"
+            if !stopping {
+                // The next job would end the same way, and the server fails a job on its third release.
+                pausing = true
+                pauseReason = reason
+            }
         case .retry:
             result = "internal error: retry not resolved" // runContainer never returns .retry
         }
