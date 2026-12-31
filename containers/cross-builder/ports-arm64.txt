@@ -4,17 +4,26 @@ expat        # 2.11.0, autotools
 flac         # 1.5.0, CMake
 freetype     # 2.14.3, Meson
 fribidi      # 1.0.18, Meson
+gettext      # 1.0, autotools
 giflib       # 6.1.3, make
 jsoncpp      # 1.9.5, Meson
 libiconv     # 1.19.1, autotools
+libnsbmp     # 0.1.8, make (needs netsurf_buildsystem)
+libnsgif     # 1.0.1, make (needs netsurf_buildsystem)
+libnslog     # 0.1.4, make (needs netsurf_buildsystem)
+libnsutils   # 0.1.2, make (needs netsurf_buildsystem)
 libogg       # 1.3.6, autotools
 libpcre2     # 10.45, autotools
 libpng16     # 1.6.59, autotools
 libvorbis    # 1.3.7, autotools
+libwapcaplet # 0.4.4, make (needs netsurf_buildsystem)
 libwebp      # 1.6.0, CMake
 lz4          # 1.9.4, make
+netsurf_buildsystem # 1.11, make
+nsgenbind    # 0.10, make (needs netsurf_buildsystem)
 snappy       # 1.2.2, CMake
 sqlite       # 3.54.1.0, own configure
+urw_base35_fonts # 20200910, copies files
 xz_utils     # 5.8.5, autotools
 zlib         # 1.3.2, own configure
 zlib_ng      # 2.2.2, CMake

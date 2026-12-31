@@ -8,6 +8,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/out"
 log=$tmp/log
+arch=$(docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$IMG" | sed -n 's/^XB_ARCH=//p')
 pass() { echo "ok   $1"; }
 fail() { echo "FAIL $1"; echo "$1" >> "$tmp/failed"; sed 's/^/     /' "$log"; }
 # expect <exit code> <text in the output> <name> <docker run args...>
@@ -55,17 +56,26 @@ build 5 "is not a package" "dependency is a web page" package-html
 build 5 "SHA-256 mismatch" "dependency damaged" package-damaged
 
 echo "# exit codes of build-cross.sh"
-# A docker that exits like the real one ($RUN) and reports a container state ($STATE).
+# A docker that exits like the real one ($RUN), reports a container state ($STATE), copies a package or fails to ($CP), and logs its calls.
 mkdir "$tmp/bin"
-printf '%s\n' '#!/bin/sh' 'case $1 in run) exit $RUN ;; inspect) [ -n "$STATE" ] && echo "$STATE" ;; esac' > "$tmp/bin/docker"
+printf '%s\n' '#!/bin/sh' 'echo "$*" >> "$CALLS"' 'case $1 in cp) [ -z "$CP" ] || exit $CP; echo package > "$3/foo.hpkg" ;; run) exit $RUN ;; inspect) [ -n "$STATE" ] && echo "$STATE" ;; esac' > "$tmp/bin/docker"
 chmod +x "$tmp/bin/docker"
 # wrapper <exit code> <exit code of docker run> <container state>
 wrapper() {
-	RUN=$2 STATE=$3 RENKUPORTS_PLATFORM=arm64 PATH=$tmp/bin:$PATH "$here/../build-cross.sh" foo 1.0 "$tmp/out" > "$log" 2>&1
+	rm -rf "$tmp/wrapped" "$tmp/calls"; mkdir "$tmp/wrapped"
+	CALLS=$tmp/calls CP=${CP:-} RUN=$2 STATE=$3 RENKUPORTS_PLATFORM=arm64 PATH=$tmp/bin:$PATH "$here/../build-cross.sh" foo 1.0 "$tmp/wrapped" > "$log" 2>&1
 	local got=$?
 	[ $got = "$1" ] && pass "docker run $2, container '$3': $1" || fail "docker run $2, container '$3' (exit $got, want $1)"
 }
-for code in 0 1 3 5; do wrapper $code $code "exited false $code"; done
+wrapper 0 0 "exited false 0"
+[ -f "$tmp/wrapped/foo.hpkg" ] && pass "packages are copied to the output directory" || fail "packages are copied to the output directory"
+grep -q '^rm -f -v ' "$tmp/calls" && ! grep -q '^rm -f [^-]' "$tmp/calls" && pass "rm removes the volume, too" || fail "rm removes the volume, too"
+CP=1 wrapper 3 0 "exited false 0"
+grep -qF "cannot copy the packages" "$log" && pass "a failed copy is reported" || fail "a failed copy is reported"
+for code in 1 3 5; do
+	wrapper $code $code "exited false $code"
+	grep -q '^cp ' "$tmp/calls" && fail "no copy after exit $code" || pass "no copy after exit $code"
+done
 wrapper 3 2 "exited false 2"
 grep -qF "refused its arguments or settings" "$log" && pass "refused settings are reported" || fail "refused settings are reported"
 wrapper 3 1 ""
@@ -79,6 +89,14 @@ wrapper 75 130 "exited false 130"
 env -u RENKUPORTS_PLATFORM "$here/../build-cross.sh" foo 1.0 "$tmp/out" > "$log" 2>&1
 got=$?
 [ $got = 3 ] && grep -qF "RENKUPORTS_PLATFORM is not set" "$log" && pass "no RENKUPORTS_PLATFORM: 3" || fail "no RENKUPORTS_PLATFORM (exit $got, want 3)"
+
+# With the real docker: the container has to start although the client has recreated the job directory, the parent of the output directory. "cannot fetch" comes from inside it.
+for i in 1 2; do
+	rm -rf "$tmp/job"; mkdir -p "$tmp/job/out"
+	RENKUPORTS_PLATFORM=$arch RENKUPORTS_JOB_ID=test-$$ RENKUPORTS_PORTS_URL=/nowhere CROSS_BUILDER_IMAGE=$IMG CROSS_BUILDER_CACHE=$tmp/cache \
+		"$here/../build-cross.sh" foo 1.0 "$tmp/job/out" > "$log" 2>&1
+	grep -qF "cannot fetch" "$log" && pass "recreated job directory, call $i" || fail "recreated job directory, call $i"
+done
 
 echo "# snapshot lock"
 base=$tmp/base
@@ -100,7 +118,6 @@ expect 5 "does not match" "missing package" "${verify[@]}" arm64
 echo "# package checks"
 docker run --rm -v "$here/make-fixtures.sh:/make-fixtures.sh:ro" -v "$tmp:/t" --entrypoint bash "$IMG" /make-fixtures.sh /t/fixtures > "$log" 2>&1 \
 	&& pass "make fixtures" || fail "make fixtures"
-arch=$(docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$IMG" | sed -n 's/^XB_ARCH=//p')
 # check <exit code> <text in the output, if any> <fixture>
 check() { expect "$1" "$2" "$3" -v "$tmp/fixtures:/f:ro" --entrypoint check-packages "$IMG" "$arch" "/f/$3.hpkg"; }
 check 0 "" clean
