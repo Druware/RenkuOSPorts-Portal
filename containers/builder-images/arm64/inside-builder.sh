@@ -4,7 +4,7 @@
 # this directory's out/, /h this directory. The provisioning boot uses the entrypoint's own QEMU argv.
 set -euo pipefail
 W=/cache
-REPO_URL=${REPO_URL:-https://renkuos.freemyip.com/repo/renkuosports/arm64}
+REPO_URL=${REPO_URL:-https://ports.renkuos.org/repo/arm64}
 
 hostkeys() {
 	rm -rf "$W/files/ssh" && mkdir -p "$W/files/ssh"

@@ -389,10 +389,10 @@ cmd_build() {
 	[ "$arch" = x86 ] && harch=x86_gcc2
 	printf 'TREE_PATH="%s"\nTARGET_ARCHITECTURE="%s"\nPACKAGER="RenkuPorts Builder <noreply@renkuos.org>"\n' "$GUEST_TREE" "$harch" \
 		| ssh_g "cat > ~/config/settings/haikuports.conf" || die 3 "cannot write haikuports.conf in the guest"
-	if [ -n "${RENKUPORTS_REPO_URL:-}" ]; then
-		if ssh_g "pkgman list-repos" 2> /dev/null | grep -qF -- "$RENKUPORTS_REPO_URL"; then :
-		else ssh_g "pkgman add-repo '$RENKUPORTS_REPO_URL'" || log "warning: cannot add the package repository $RENKUPORTS_REPO_URL"; fi
-	fi
+	local repo_url=${RENKUPORTS_REPO_URL:-https://ports.renkuos.org/repo/$arch}
+	# "yes": pkgman asks before replacing a repository of the same name (the arm64 image has one) and loops forever at EOF.
+	if ssh_g "pkgman list-repos" 2> /dev/null | grep -qF -- "$repo_url"; then :
+	else ssh_g "pkgman add-repo '$repo_url'" <<< yes || log "warning: cannot add the package repository $repo_url"; fi
 
 	local before after new=()
 	before=$(guest_packages) || die 3 "cannot list the guest's packages"

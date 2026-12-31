@@ -7,7 +7,7 @@ public let appVersion = "0.1.2"
 /// The secret is not in the file: it lives in the login Keychain (see ``Keychain``).
 /// Each property is the settings key of the same meaning (`client_id`, `work_dir`, ...), see the README.
 public struct Settings: Sendable, Equatable {
-    public var server = "http://localhost:8080/"
+    public var server = "https://ports.renkuos.org/"
     public var clientId = ""
     public var secret = ""
     public var jobs = 4

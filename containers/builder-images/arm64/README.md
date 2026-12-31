@@ -14,7 +14,7 @@ Outputs land in `out/` (git-ignored): `renkuports-guest-arm64-<describe>.qcow2.x
 | `setup` | cross-compiler image | copies `SEED_VOL`'s built tree into `VOL` once (`cp -a`, so mtimes survive and jam rebuilds only what changed), checks out `REF` of `SRC` there, installs `UserBuildConfig` and `files/`; then makes ssh host keys in the builder image |
 | `jam` | cross-compiler image | `jam -q -j$JOBS @nightly-raw` (a sparse 40 GiB BFS image with the packages in `UserBuildConfig`, fetched from the RenkuOS arm64 repository the tree names) and `haiku_loader.efi` |
 | `assemble` | cross-compiler image | the arm64 mmc layout (MBR, ESP with `EFI/BOOT/BOOTAA64.EFI` at 4 MiB, BFS at 36 MiB) written sparse into `/w/disk.raw` |
-| `provision` | builder image | converts to qcow2 and boots it once with the entrypoint's own `qemu-argv arm64 tcg` and a seed disk holding a throwaway key; runs `check-guest.sh` over ssh, waits for first-boot processing to finish, replaces the image's pkgman repositories (a HaikuPorts arm64 URL that does not exist and the RenkuOS system repository) with `REPO_URL`, deletes the key and shuts down |
+| `provision` | builder image | converts to qcow2 and boots it once with the entrypoint's own `qemu-argv arm64 tcg` and a seed disk holding a throwaway key; runs `check-guest.sh` over ssh, waits for first-boot processing to finish, replaces the image's pkgman repositories (a HaikuPorts arm64 URL that does not exist and the RenkuOS system repository) with `REPO_URL` (default `https://ports.renkuos.org/repo/arm64`), deletes the key and shuts down |
 | `package` | builder image | compacts the qcow2, `xz -6`, SHA-256 of both, `images-entry.json` |
 
 ## What the image adds to a nightly build

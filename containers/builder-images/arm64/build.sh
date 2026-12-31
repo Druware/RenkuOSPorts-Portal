@@ -15,7 +15,7 @@
 #   TOOLCHAIN  image with jam and /tools/cross-tools-arm64 [renkuos-cross-compiler:arm64-master-native]
 #   BUILDER    renkuports-builder image for this host (QEMU, AAVMF) [renkuports-builder:dev-arm64]
 #   JOBS, GUEST_MB  jam -j and the provisioning guest's CPUs and memory [4, 4096]
-#   REPO_URL   the only pkgman repository the image keeps [https://renkuos.freemyip.com/repo/renkuosports/arm64]
+#   REPO_URL   the only pkgman repository the image keeps [https://ports.renkuos.org/repo/arm64]
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -27,7 +27,7 @@ TOOLCHAIN=${TOOLCHAIN:-renkuos-cross-compiler:arm64-master-native}
 BUILDER=${BUILDER:-renkuports-builder:dev-arm64}
 JOBS=${JOBS:-4}
 GUEST_MB=${GUEST_MB:-4096}
-REPO_URL=${REPO_URL:-https://renkuos.freemyip.com/repo/renkuosports/arm64}
+REPO_URL=${REPO_URL:-https://ports.renkuos.org/repo/arm64}
 mkdir -p "$here/out"
 
 toolchain() { # toolchain <phase> [args]: runs inside-toolchain.sh in the cross-compiler image

@@ -136,7 +136,7 @@ docker rm "$job" > /dev/null
 
 echo "# build with stub ssh and socat that record their commands (QEMU boots the blank disk)"
 mkdir -p "$tmp/img/bin"
-printf '#!/bin/sh\necho "$*" >> /t/ssh.log\ncat > /dev/null\n' > "$tmp/img/bin/ssh"
+printf '#!/bin/sh\necho "$*" >> /t/ssh.log\ncase "$*" in *add-repo*) cat >> /t/ssh.log ;; *) cat > /dev/null ;; esac\n' > "$tmp/img/bin/ssh"
 printf '#!/bin/sh\ncat >> /t/qmp.log\n' > "$tmp/img/bin/socat"
 chmod 755 "$tmp/img/bin/ssh" "$tmp/img/bin/socat"
 docker run --rm --init -v "$vol2:/cache" -v "$tmp/out:/out" -v "$tmp/img:/t" -e PATH=/t/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin -e RENKUPORTS_IMAGES_MANIFEST=/t/boot.json \
@@ -146,6 +146,8 @@ code=$?
 [ "$code" = 1 ] && grep -q "produced no package" "$tmp/log" && pass "stub build exits 1 without a package" || fail "stub build (exit $code)"
 grep -q "PYTHONUNBUFFERED=1 haikuporter " "$tmp/img/ssh.log" && pass "haikuporter runs with PYTHONUNBUFFERED=1" \
 	|| fail "haikuporter runs with PYTHONUNBUFFERED=1"
+grep -A1 -F "pkgman add-repo 'https://ports.renkuos.org/repo/arm64'" "$tmp/img/ssh.log" | grep -qx yes \
+	&& pass "the default repository is added, with yes on stdin" || fail "the default repository is added, with yes on stdin"
 grep -q '"quit"' "$tmp/img/qmp.log" && ! grep -q system_powerdown "$tmp/img/qmp.log" \
 	&& pass "arm64 power-off sends QMP quit, not system_powerdown" || fail "arm64 power-off sends QMP quit, not system_powerdown"
 
